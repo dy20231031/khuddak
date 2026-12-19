@@ -78,6 +78,19 @@ test('조건을 인식하지 못하면 더 넓은 범위나 첫 번째 대상의
   assert.match((await ask('이번 달 베타 프로젝트 지출')).answer, /200원/)
 })
 
+test('카드 승인금액을 관리자 승인 완료 합계처럼 안내하지 않는다', async () => {
+  await clarify('이번 달 내 승인 금액은?', self)
+  await clarify('이번 달 전체 승인 금액은?')
+  await clarify('프로젝트별 승인 금액과 건수는?')
+  await clarify('사원별 승인 금액')
+  await clarify('이번 달 미승인 금액')
+  await clarify('이번 달 승인액')
+  const total = await ask('이번 달 합성재무팀 승인금액')
+  assert.match(total.answer, /600원/)
+  assert.match(total.answer, /카드 승인금액/)
+  assert.match((await ask('이번 달 전체 사용 금액은?')).answer, /700원/)
+})
+
 test('후속 질문이 대상만 바꾸면 기간은 유지하고 이전의 상충하는 조건은 비운다', async () => {
   const team = await ask('지난달 합성재무팀 지출')
   const person = await ask('합성직원 하나는?', admin, team.context)

@@ -1474,6 +1474,9 @@ export async function askEnswer(input: EnswerAskInput): Promise<EnswerReply> {
   } catch {
     return errorReply(plan.intent, DATA_ERROR_ANSWER, suggestions)
   }
+  if (reply.kind === 'answer' && question.includes('승인금액')) {
+    reply.answer = '카드 승인금액 기준으로 관리자 승인 여부와 관계없이 집계합니다. ' + reply.answer
+  }
   return applyProvider(reply, scope, input.provider)
 }
 
