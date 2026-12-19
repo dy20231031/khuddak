@@ -57,10 +57,12 @@ class RegistrationTests(unittest.TestCase):
                 words.extend(row(text, y=31*i))
             return extract(words)[0]['businessNo']
         self.assertEqual(scan(), '123-45-67891')
+        self.assertEqual(scan(address='합성시 예시구 예시로'), '123-45-67891')
         for options in ({'number': '1234567890'}, {'address': '판매 합계 1,000'}, {'score': .7},
                         {'other': '9876543215'}, {'extra': '승인번호 1234567891'},
                         {'caption': '승인번호'}, {'caption': '가맹점번호'}, {'left': '회원번호'},
                         {'caption': '일반 문구'}, {'caption': '승인번호', 'left': '합성예시마트'},
+                        {'address': '결제일시 2026-12-19'}, {'address': '상품 구매시 안내'},
                         {'left': '전화'}, {'left': 'TEL'}, {'left': '카드번호'}):
             with self.subTest(options=options):
                 self.assertIsNone(scan(**options))
