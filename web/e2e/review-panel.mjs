@@ -118,7 +118,7 @@ async function login(p){
 async function uploadLedger(p){
   await field(p,'ERP 엑셀 선택').setInputFiles(ledger())
   await see(p,LEDGER_NAME)
-  await p.getByText(/12행 · 영수증 후보 0건/).first().waitFor({state:'visible'})
+  await p.getByText(/12행 · (?:원본 파일 0개 · )?영수증 후보 0건/).first().waitFor({state:'visible'})
 }
 async function addScan(p,receipt){
   if(!(await button(p,'직접 입력').count()))await click(p,'자료 추가')
