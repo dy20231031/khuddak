@@ -5,6 +5,7 @@ import {api,demoPhoto,monthNow,post,readPhoto,reason,recognize,won,stateName,
 import {Alert,Exports,Flag,Icon,InfoFields,Month,unbalanced,useObjectURL} from './common'
 import type {Scan} from '../core/ledger'
 import {WorkflowLog} from './WorkflowLog'
+import {OriginalViewer} from './OriginalViewer'
 
 type Stage='home'|'history'|'photo'|'amount'|'usage'
 const blank=(employeeNo:string):Draft=>({employeeNo,merchantName:'',businessNo:null,paidOn:null,approvalNo:null,
@@ -238,7 +239,7 @@ export function EmployeeApp({user,settings}:{user:Employee;settings:Settings}){
     <div className="entry-grid">
       <aside className="panel original">
         <div className="section-title"><h2>첨부 사진</h2>{origin&&<Flag value={origin}/>}</div>
-        {preview?<img src={preview} alt="영수증 원본"/>:<div className="empty"><Icon name="file" size={36}/><span>첨부된 사진이 없습니다.</span></div>}
+        {preview?<><img src={preview} alt="영수증 원본"/><OriginalViewer src={preview} title="첨부 영수증"/></>:<div className="empty"><Icon name="file" size={36}/><span>첨부된 사진이 없습니다.</span></div>}
         {!editing&&<button className="btn" onClick={()=>go('photo')}><Icon name="upload"/>{file?'사진 변경':'사진 첨부'}</button>}
         <div className="identity"><b>{user.name}</b><small>{user.department} · {user.employeeNo}</small></div>
       </aside>

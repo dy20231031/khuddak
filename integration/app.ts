@@ -5,6 +5,7 @@ import {createSyntheticLookup,type LookupCatalog} from '../server/src/lookup.ts'
 import {normalizeEmployeeNo,ValidationError} from '../server/src/domain.ts'
 import {accessCodes,jsonBody,reply,sessions,type Codes} from './session.ts'
 import {visionEndpoint} from './vision.ts'
+import {previewDocument} from './preview.ts'
 import {provider} from './provider.ts'
 import {confirmations} from './confirmation.ts'
 import {decideReceipt} from './workflow.ts'
@@ -68,6 +69,12 @@ export function createService(options:{dataDir:string;lookup?:LookupCatalog;code
       // Revalidate the session after receiving a potentially delayed request body.
       if(auth.scope(req).role!=='admin')throw new ValidationError(403,'ADMIN','관리자 권한이 필요합니다.')
       return reply(res,{receipt:decideReceipt(store,decision[1],body)})
+    }
+    if(path==='/api/preview'){
+      if(user.role!=='admin')throw new ValidationError(403,'ADMIN','관리자 권한이 필요합니다.')
+      const position=url.searchParams.get('position')??''
+      await previewDocument(req,res,url.searchParams.get('format')??'',/^[1-9][0-9]{0,2}$/.test(position)?Number(position):0,env)
+      return true
     }
     if(path==='/api/vision'&&req.method==='POST'){
       const fmt=url.searchParams.get('format')??''
