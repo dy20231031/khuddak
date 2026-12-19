@@ -190,6 +190,22 @@ test('상태·정산액을 구분하고 전체/승인/미정산/현재 조건 �
     ),
   )
   assert.equal(rows(allIgnoresStatus, '영수증').length, 6)
+  const approvedIgnoresStatus = readXlsx(
+    Buffer.from(
+      await (
+        await get(baseUrl, '/exports/receipts.xlsx?month=2026-12&scope=approved&status=returned')
+      ).response.arrayBuffer(),
+    ),
+  )
+  assert.equal(rows(approvedIgnoresStatus, '영수증').length, 2)
+  const unsettledIgnoresStatus = readXlsx(
+    Buffer.from(
+      await (
+        await get(baseUrl, '/exports/receipts.xlsx?month=2026-12&scope=unsettled&status=approved')
+      ).response.arrayBuffer(),
+    ),
+  )
+  assert.equal(rows(unsettledIgnoresStatus, '영수증').length, 5)
 
   // Mobile main sheet keeps 26 columns and the J/K/P/Q/R/S/W values for all five samples.
   const mobileBook = readXlsx(
