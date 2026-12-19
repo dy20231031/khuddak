@@ -7,6 +7,7 @@ import {accessCodes,jsonBody,reply,sessions,type Codes} from './session.ts'
 import {visionEndpoint} from './vision.ts'
 import {provider} from './provider.ts'
 import {confirmations} from './confirmation.ts'
+import {decideReceipt} from './workflow.ts'
 
 const root=resolve(import.meta.dirname,'..')
 const types:Record<string,string>={html:'text/html; charset=utf-8',js:'text/javascript; charset=utf-8',
@@ -23,7 +24,7 @@ export function createService(options:{dataDir:string;lookup?:LookupCatalog;code
   const ai=provider({env,send:options.send})
   const vision=visionEndpoint(env)
   const assets=options.assets??join(root,'web','dist')
-  const app=createApp({dataDir,lookup,scope:auth.scope,extension:async(req,res,url)=>{
+  const app=createApp({dataDir,lookup,scope:auth.scope,extension:async(req,res,url,store)=>{
     const path=url.pathname
     const host=req.headers.host??''
     res.setHeader('Cache-Control','no-store')
@@ -48,7 +49,17 @@ export function createService(options:{dataDir:string;lookup?:LookupCatalog;code
     if(path==='/api/health'&&req.method==='GET')return reply(res,{status:'ok',service:'khuddak'})
     const user=auth.scope(req)
     if(path==='/api/settings'&&req.method==='GET')
-      return reply(res,{provider:ai.describe(),workbookAccounts:options.workbookAccounts??0,organization:lookup.source})
+      return reply(res,{provider:ai.describe(),workbookAccounts:options.workbookAccounts??0,organization:lookup.source,
+        profile:env.KHUDDAK_PROFILE??'local'})
+    const decision=/^\/api\/receipts\/([^/]+)\/decision$/.exec(path)
+    if(decision){
+      if(user.role!=='admin')throw new ValidationError(403,'ADMIN','관리자 권한이 필요합니다.')
+      if(req.method!=='POST')throw new ValidationError(405,'METHOD','지원하지 않는 요청입니다.')
+      const body=await jsonBody(req)
+      // Revalidate the session after receiving a potentially delayed request body.
+      if(auth.scope(req).role!=='admin')throw new ValidationError(403,'ADMIN','관리자 권한이 필요합니다.')
+      return reply(res,{receipt:decideReceipt(store,decision[1],body)})
+    }
     if(path==='/api/vision'&&req.method==='POST'){
       const fmt=url.searchParams.get('format')??''
       if(user.role==='employee'&&!['png','jpg','jpeg','webp'].includes(fmt))throw new ValidationError(403,'IMAGE','사진만 등록할 수 있습니다.')

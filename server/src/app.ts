@@ -30,7 +30,7 @@ import { MOBILE_EXPORT_MAPPING_VERSION, MOBILE_MAPPING_SUMMARY, mobileDraftSheet
 export type AppOptions = {
   dataDir: string
   lookup?: LookupCatalog
-  extension?: (request: IncomingMessage, response: ServerResponse, url: URL) => Promise<boolean>
+  extension?: (request: IncomingMessage, response: ServerResponse, url: URL, store: SqliteStore) => Promise<boolean>
   scope?: (request: IncomingMessage) => {role:'admin'} | {role:'employee';employeeNo:string}
 }
 
@@ -138,6 +138,15 @@ async function readJson(request: IncomingMessage): Promise<unknown> {
   } catch {
     throw new ValidationError(400, 'INVALID_JSON', 'JSON 본문을 해석할 수 없습니다.')
   }
+}
+
+function receiptVersion(request: IncomingMessage): number | undefined {
+  const value = request.headers['x-receipt-version']
+  if (value === undefined) return undefined
+  if (typeof value !== 'string' || !/^[1-9]\d*$/.test(value) || !Number.isSafeInteger(Number(value))) {
+    throw new ValidationError(422, 'INVALID_RECEIPT_VERSION', '영수증 버전은 1 이상의 정수여야 합니다.')
+  }
+  return Number(value)
 }
 
 function parseFilters(searchParams: URLSearchParams): ReceiptFilters {
@@ -378,7 +387,7 @@ export function createApp(options: AppOptions) {
   async function handle(request: IncomingMessage, response: ServerResponse) {
     const method = request.method ?? 'GET'
     const url = new URL(request.url ?? '/', 'http://localhost')
-    if (options.extension && await options.extension(request, response, url)) return
+    if (options.extension && await options.extension(request, response, url, store)) return
     const path = url.pathname
     const scope = options.scope?.(request)
     const owner = scope?.role === 'employee' ? normalizeEmployeeNo(scope.employeeNo) : null
@@ -556,15 +565,17 @@ export function createApp(options: AppOptions) {
       if (method === 'PATCH') {
         const current = store.getReceipt(id)
         if (!current) throw new ValidationError(404, 'NOT_FOUND', '영수증을 찾을 수 없습니다.')
+        const version = receiptVersion(request) ?? current.workflow.version
         const patch = await readJson(request)
         const draft = validateReceiptPatch(patch, current, lookup)
         if (owner !== null && draft.employeeNormalized !== owner) refuse()
-        const receipt = store.updateReceipt(id, draft)
+        const receipt = store.updateReceipt(id, draft, version, owner)
+        if (!receipt) throw new ValidationError(404, 'NOT_FOUND', '영수증을 찾을 수 없습니다.')
         sendJson(response, 200, { receipt })
         return
       }
       if (method === 'DELETE') {
-        const deleted = store.deleteReceipt(id)
+        const deleted = store.deleteReceipt(id, receiptVersion(request), owner)
         if (!deleted.found) {
           throw new ValidationError(404, 'NOT_FOUND', '영수증을 찾을 수 없습니다.')
         }
