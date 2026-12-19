@@ -1,20 +1,10 @@
-import {join,resolve} from 'node:path'
-import {homedir} from 'node:os'
-import {readFileSync} from 'node:fs'
-import {withWorkbookAccounts} from '../server/src/account-catalog.ts'
-import {createSyntheticLookup} from '../server/src/lookup.ts'
-import {createService} from './app.ts'
+import {join} from 'node:path'
+import {launch} from '../deploy/runtime.ts'
 
-const directory=resolve(process.env.KHUDDAK_DATA_DIR||join(process.env.LOCALAPPDATA||homedir(),'Khuddak','local'))
-const port=Number(process.env.KHUDDAK_PORT??8787)
-const base=createSyntheticLookup()
-const file=process.env.KHUDDAK_ACCOUNTS_XLSX
-const lookup=file?withWorkbookAccounts(base,readFileSync(file==='-'?0:file)):base
-const workbookAccounts=lookup.listAccounts().length-base.listAccounts().length
-const service=createService({dataDir:directory,lookup,workbookAccounts})
-const listening=await service.listen(port,'127.0.0.1')
-console.log('후딱 실행 중  http://127.0.0.1:'+listening)
-console.log('로컬 접근 코드 파일  '+join(directory,'access.json'))
-console.log('합성 사원·프로젝트 · 원본 인식은 로컬에서 실행')
-console.log('추가 계정과목 '+workbookAccounts+'개')
+const service=await launch()
+console.log('후딱 실행 중  '+service.origin)
+console.log('로컬 접근 코드 파일  '+join(service.dataDir,'access.json'))
+console.log('실행 환경 '+service.profile+' · 합성 사원·프로젝트 · 원본 인식은 서버에서 실행')
+console.log('추가 계정과목 '+service.workbookAccounts+'개')
+if(service.profile==='submission')console.log('합성 자료 전용 · 실제 영수증과 회사 자료를 업로드하지 마세요.')
 for(const signal of ['SIGINT','SIGTERM'] as const) process.once(signal,()=>{void service.close()})
