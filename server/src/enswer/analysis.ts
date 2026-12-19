@@ -111,11 +111,95 @@ export type QueryFilters = {
   projectId?: string
   employeeNo?: string
   department?: string
+  status?: string | null
+  settlementOnly?: boolean | null
+}
+
+type EnswerStatusGroup =
+  | 'settled'
+  | 'submitted'
+  | 'returned'
+  | 'duplicate_suspect'
+  | 'duplicate_confirmed'
+  | 'ineligible'
+
+function isSettlementEligibleReceipt(receipt: EnswerReceipt): boolean {
+  if (receipt.settlementEligible === false) return false
+  if (receipt.duplicateState === 'suspect') return false
+  if (receipt.duplicateResolution === 'duplicate') return false
+  return true
+}
+
+function isSettledReceipt(receipt: EnswerReceipt): boolean {
+  return isSettlementEligibleReceipt(receipt) && receipt.workflow?.state === 'approved'
+}
+
+function classifyReceiptStatus(receipt: EnswerReceipt): EnswerStatusGroup {
+  if (receipt.duplicateResolution === 'duplicate') return 'duplicate_confirmed'
+  if (receipt.duplicateState === 'suspect') return 'duplicate_suspect'
+  if (!isSettlementEligibleReceipt(receipt)) return 'ineligible'
+  if (receipt.workflow?.state === 'approved') return 'settled'
+  if (receipt.workflow?.state === 'returned') return 'returned'
+  return 'submitted'
+}
+
+function parseStatusTokens(raw: string | null | undefined): string[] {
+  if (!raw) return []
+  const tokens: string[] = []
+  const seen = new Set<string>()
+  for (const part of raw.split(',')) {
+    const token = part.trim().toLowerCase()
+    if (!token || seen.has(token)) continue
+    seen.add(token)
+    tokens.push(token)
+  }
+  return tokens
+}
+
+function matchesStatusTokens(receipt: EnswerReceipt, tokens: string[]): boolean {
+  if (tokens.length === 0) return true
+  const group = classifyReceiptStatus(receipt)
+  for (const token of tokens) {
+    switch (token) {
+      case 'all':
+        return true
+      case 'approved':
+        if (receipt.workflow?.state === 'approved' && isSettlementEligibleReceipt(receipt)) return true
+        break
+      case 'submitted':
+      case 'pending':
+        if (group === 'submitted') return true
+        break
+      case 'returned':
+        if (group === 'returned') return true
+        break
+      case 'settled':
+        if (group === 'settled') return true
+        break
+      case 'unsettled':
+        if (!isSettledReceipt(receipt)) return true
+        break
+      case 'suspect':
+        if (group === 'duplicate_suspect') return true
+        break
+      case 'confirmed':
+        if (group === 'duplicate_confirmed') return true
+        break
+      case 'duplicate':
+        if (group === 'duplicate_suspect' || group === 'duplicate_confirmed') return true
+        break
+      default:
+        break
+    }
+  }
+  return false
 }
 
 export function fetchReceipts(data: EnswerDataAccess, scope: EnswerScope, filters: QueryFilters): EnswerReceipt[] {
   const callFilters: EnswerFilters = {}
   if (filters.month) callFilters.month = filters.month
+  if (typeof filters.status === 'string' && filters.status.trim()) callFilters.status = filters.status.trim()
+  if (filters.settlementOnly === true) callFilters.settlementOnly = true
   if (scope.role === 'employee') {
     // Scope wins over anything else: the data layer is always asked for the session's own employee number only.
     callFilters.employeeNo = normalizeEmployeeNo(scope.employeeNo)
@@ -138,6 +222,16 @@ export function fetchReceipts(data: EnswerDataAccess, scope: EnswerScope, filter
     }
     if (filters.month && String(receipt.paidOn ?? '').slice(0, 7) !== filters.month) return false
     if (filters.projectId && (receipt.projectId ?? null) !== filters.projectId) return false
+    // An explicit status filter uses the shared settlement classification, so
+    // review tokens (suspect/confirmed/duplicate) can select the records that
+    // default ENSWER queries exclude as ineligible.
+    const statusTokens = parseStatusTokens(filters.status)
+    if (statusTokens.length > 0) {
+      if (!matchesStatusTokens(receipt, statusTokens)) return false
+    } else if (!isSettlementEligibleReceipt(receipt)) {
+      return false
+    }
+    if (filters.settlementOnly === true && !isSettledReceipt(receipt)) return false
     return true
   })
 }
@@ -221,11 +315,21 @@ export function groupByProject(receipts: EnswerReceipt[], projects: EnswerProjec
     if (!receipt) continue
     const rawId = typeof receipt.projectId === 'string' && receipt.projectId.trim() ? receipt.projectId.trim() : null
     const key = rawId ?? UNASSIGNED_PROJECT_ID
+    const receiptProjectName =
+      typeof receipt.projectName === 'string' && receipt.projectName.trim() ? receipt.projectName.trim() : null
+    const knownName = rawId === null ? undefined : names.get(rawId)
     let group = groups.get(key)
     if (!group) {
-      group = emptyGroup(key, rawId === null ? UNASSIGNED_PROJECT_LABEL : names.get(rawId) ?? rawId)
+      group = emptyGroup(
+        key,
+        rawId === null ? UNASSIGNED_PROJECT_LABEL : knownName ?? receiptProjectName ?? rawId,
+      )
       group.projectId = rawId
       groups.set(key, group)
+    } else if (rawId !== null && !knownName && receiptProjectName && group.name === rawId) {
+      // Prefer a later receipt's project name when the first receipt for this
+      // unknown project did not carry one.
+      group.name = receiptProjectName
     }
     addToGroup(group, receipt)
   }
