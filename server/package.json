@@ -1,0 +1,12 @@
+{
+  "name": "khuddak-server",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=24"
+  },
+  "scripts": {
+    "start": "node --disable-warning=ExperimentalWarning --experimental-strip-types src/index.ts",
+    "test": "node --disable-warning=ExperimentalWarning --experimental-strip-types --test test/domain.test.ts test/api.test.ts test/xlsx-reader.test.ts test/erp-ledger.test.ts test/erp-xlsx-api.test.ts test/mobile-export.test.ts"  }
+}
