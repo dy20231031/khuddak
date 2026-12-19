@@ -15,6 +15,7 @@ class Word:
     top: int
     right: int
     bottom: int
+    reread: str | None = None
 
     @property
     def y(self):
@@ -193,12 +194,73 @@ def locate_city(text):
     return m[1] if m and not re.search('일시|결제시|승인시|주문시|안내시|사용시|표시|구매시', m[1]) else None
 
 
+def recover_merchant(image, rows, read_line):
+    """Read a missing left column only above a printed business registration."""
+    for i in range(1, min(8, len(rows))):
+        right = rows[i-1][0]
+        if right.left < image.width * .52 or right.height < 8:
+            continue
+        if not any(business(w.text) for w in rows[i]):
+            continue
+        if merchant_name(rows):
+            break
+        pad = int(right.height * .12)
+        y0, y1 = max(0, right.top - pad), min(image.height, right.bottom + pad)
+        previous = None
+        for fraction in (.41, .48):
+            x1 = int(image.width * fraction)
+            text, score = read_line(image.crop((0, y0, x1, y1)))
+            text = normalize('NFKC', text).strip()
+            label = MERCHANT.match(text)
+            name = store_name(text, False)
+            if (score < .90 or not label or not name
+                    or compact(text[label.end():]) != compact(name)):
+                return None
+            if previous is not None and previous != name:
+                return None
+            previous = name
+        return Word(text, score, 0, right.top, x1, right.bottom, reread='merchantName')
+    return None
+
+
+def reread_tax_amount(image, row, read_line):
+    """Compare the numeric box with the entire printed row before accepting a reread."""
+    if len(row) not in (2, 3):
+        return None
+    amount = row[-1]
+    labels = row[:-1]
+    label = compact(labels[0].text) if len(labels) == 1 else overlapping_label(labels)
+    field = amount_label(label or '')
+    if (field not in ('taxableSupply', 'vat') or max(w.score for w in labels) < .95
+            or not any(re.fullmatch(pattern, label) for _, pattern in LABELS)
+            or max(w.right for w in labels) >= amount.left):
+        return None
+    left = max(0, min(w.left for w in labels))
+    top, bottom = max(0, min(w.top for w in row)), min(image.height, max(w.bottom for w in row))
+    right = min(image.width, amount.right)
+    if bottom <= top or not left < amount.left < right:
+        return None
+    # The two crops retain the printed digit sequence. No arithmetic reconstruction.
+    price = r'[₩W]?([1-9][0-9]{0,2}(?:,[0-9]{3}){1,2}|[1-9][0-9]{0,8}|0)원?'
+    digits, score = read_line(image.crop((amount.left, top, right, bottom)))
+    parsed = re.fullmatch(price, normalize('NFKC', digits).strip())
+    if not parsed or score < .95:
+        return None
+    line, confidence = read_line(image.crop((left, top, right, bottom)))
+    combined = re.fullmatch(r'([가-힣A-Za-z]+)[:：]?' + price, re.sub(r'\s+', '', normalize('NFKC', line)))
+    if (not combined or confidence < .95 or compact(combined[1]) != label
+            or combined[2].replace(',', '') != parsed[1].replace(',', '')):
+        return None
+    return Word(parsed[1], min(score, confidence), amount.left, top, right, bottom, reread=field)
+
+
 def recover_labels(image, words, read_line):
     """Read the printed label next to a detached price without guessing a missing amount."""
     if not read_line or not words:
         return words
+    rows = lines(words)
     labels = []
-    for row in lines(words):
+    for row in rows:
         word = row[-1]
         if word.left < .47 * image.width or word.y < .15 * image.height:
             continue
@@ -222,6 +284,22 @@ def recover_labels(image, words, read_line):
             labels.append(Word(label, score, max(0, right-2), top, right, bottom))
         if len(labels) >= 8:
             break
+    merchant = recover_merchant(image, rows, read_line)
+    if merchant:
+        labels.append(merchant)
+    # Bound the extra OCR work. A malformed leading zero is not a usable price.
+    uncertain = [row for row in rows if row[-1].score < .9 and row[-1].y >= .15 * image.height
+                 and re.fullmatch(r'0[0-9]{2,8}', row[-1].text.strip())]
+    if 0 < len(uncertain) <= 2:
+        current = extract([*words, *labels])[0]
+        replacements = {}
+        for row in uncertain:
+            candidate = reread_tax_amount(image, row, read_line)
+            if candidate and current[candidate.reread] is None:
+                replacements[row[-1]] = candidate
+        # Two different rows for one field need a human decision.
+        if len({w.reread for w in replacements.values()}) == len(replacements):
+            words = [replacements.get(w, w) for w in words]
     return [*words, *labels]
 
 
@@ -310,6 +388,11 @@ def extract(words):
         values['paidOn'] = sorted(dates, key=lambda hit: not hit[0])[0][1]
     evidence = {}
     warnings = []
+    rereads = {w.reread for w in words if w.reread}
+    if 'merchantName' in rereads:
+        warnings.append('다시 읽은 상호를 원본에서 확인하세요.')
+    if rereads & {'taxableSupply', 'vat'}:
+        warnings.append('다시 읽은 금액이 있습니다. 원본 숫자를 확인하세요.')
     if check_label:
         warnings.append('겹쳐 읽힌 금액 항목이 있습니다. 원본의 항목명을 확인하세요.')
     if len(identities) > 1:
