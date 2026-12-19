@@ -250,3 +250,14 @@ summary{cursor:pointer;color:var(--main);font-size:16px;font-weight:600}
 .workflow-log li b {color:#0B1F4D;font-size:16px}
 .workflow-log li time {font-size:13px;color:#526174}
 .workflow-log li p {color:#8A4009;margin:4px 0 0;white-space:pre-wrap}
+.wide-table,.table-scroll{max-height:64dvh;overscroll-behavior:contain}
+.wide-table thead th,.table-scroll thead th{position:sticky;top:0;z-index:1}
+.wide-table td.num,.unit-input input{text-align:right;font-variant-numeric:tabular-nums}
+.phone-home .kd-mobile{padding-inline:0}
+.phone-home .kd-mobile .kd-stack:first-child{overflow:hidden}
+@media(min-width:901px){
+  .compare tbody td:nth-child(4),.compare tbody tr:nth-child(n+3) td:nth-child(-n+3){text-align:right;font-variant-numeric:tabular-nums}
+}
+@media(max-width:900px){
+  .original img:hover{width:120px;height:100px;grid-column:auto}
+}

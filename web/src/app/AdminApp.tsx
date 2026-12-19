@@ -1,7 +1,8 @@
 import {useEffect,useMemo,useRef,useState} from 'react'
 import {reconcile,type Finding,type Line,type Scan,type Status} from '../core/ledger'
-import {api,checked,monthNow,post,readERP,reason,recognize,voucherOf,won,type Decision,type Receipt,type Settings,type Summary} from './api'
-import {Alert,amounts,Exports,Flag,Icon,InfoFields,Month} from './common'
+import {api,checked,monthNow,post,readERP,reason,recognize,voucherOf,won,type Decision,type Receipt,type Settings} from './api'
+import {Alert,amounts,Flag,Icon,InfoFields,Month} from './common'
+import {Monthly} from './Monthly'
 import {compareRows,demo,evidence,fingerprint} from './compare'
 import {Inbox} from './Inbox'
 import {OriginalViewer} from './OriginalViewer'
@@ -20,43 +21,6 @@ function queryText(f:Finding){
   return [identityText(f),f.scan?.file,f.scan?.location,f.row?.voucherNo,f.scan?.voucherNo,tables(f),...f.reasons].join(' ').toLowerCase()
 }
 
-function Monthly({month,setMonth}:{month:string;setMonth:(s:string)=>void}){
-  const [summary,set]=useState<Summary>()
-  const [error,fail]=useState('')
-  const [department,filter]=useState('')
-  const [refresh,reload]=useState(0)
-  useEffect(()=>{
-    let live=true
-    set(undefined);fail('')
-    const p=new URLSearchParams({month})
-    if(department)p.set('department',department)
-    api<Summary>('/summary?'+p).then(x=>{if(live)set(x)}).catch(e=>{if(live)fail(reason(e))})
-    return ()=>{live=false}
-  },[month,department,refresh])
-  return <section className="block">
-    <div className="section-title"><h2>월별 경비 집계</h2><div className="actions">
-      <Month month={month} set={m=>{filter('');setMonth(m)}}/><button className="link" onClick={()=>reload(x=>x+1)}><Icon name="reset"/>새로고침</button>
-      <Exports month={month} department={department}/></div></div>
-    <Alert>{error}</Alert>
-    {summary&&<>
-      <div className="metrics panel"><div><small>등록 내역</small><strong>{summary.total.receiptCount}건</strong></div>
-        <div><small>결제 합계</small><strong>{won(summary.total.totalAmount)}</strong></div>
-        <div><small>비용처리 합계</small><strong>{won(summary.total.expenseAmount)}</strong></div></div>
-      <small>총액 미확인 {summary.total.missingTotalCount}건 · 비용 미확인 {summary.total.missingExpenseCount}건은 해당 합계에서 제외합니다.</small>
-      <section className="panel block">
-        <div className="section-title"><h2>부서별</h2>{department&&<button className="link" onClick={()=>filter('')}>전체 부서 보기</button>}</div>
-        <div className="table-scroll"><table><thead><tr><th>부서 선택</th><th>건수</th><th>결제 합계</th><th>비용처리 합계</th></tr></thead>
-          <tbody>{summary.byDepartment.map(d=><tr key={d.department}><td><button className="link" onClick={()=>filter(d.department)}>{d.department}</button></td>
-            <td>{d.count}건</td><td>{won(d.totalAmount)}</td><td>{won(d.expenseAmount)}</td></tr>)}</tbody></table></div>
-        {!summary.byDepartment.length&&<p className="hint">선택한 월에 등록된 내역이 없습니다.</p>}
-      </section>
-      <section className="panel block"><h2>사원별</h2><div className="table-scroll"><table>
-        <thead><tr><th>이름 · 사번</th><th>소속</th><th>건수</th><th>총액</th><th>비용처리 금액</th></tr></thead>
-        <tbody>{summary.byEmployee.map(d=><tr key={d.employeeNo}><td>{d.employeeName} · {d.employeeNo}</td><td>{d.department}</td>
-          <td>{d.count}건</td><td>{won(d.totalAmount)}</td><td>{won(d.expenseAmount)}</td></tr>)}</tbody></table></div></section>
-    </>}
-  </section>
-}
 
 type PanelProps={status:Status;rows:ReturnType<typeof compareRows>;reasons:string[];confirmed:boolean;busy:boolean;onConfirm:()=>void}
 function ComparePanel({status,rows,reasons,confirmed,busy,onConfirm}:PanelProps){
