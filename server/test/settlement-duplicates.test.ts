@@ -5,6 +5,7 @@ import { DatabaseSync } from 'node:sqlite'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createApp } from '../src/app.ts'
+import { ValidationError } from '../src/domain.ts'
 import { judgeReceiptDuplicate, type ReceiptDuplicateCandidate } from '../src/settlement-duplicates.ts'
 import { readXlsx } from '../src/xlsx-reader.ts'
 
@@ -229,7 +230,7 @@ test('기존 DB의 중복 데이터도 재시작 시 의심으로 편입되고 �
   try {
     db.prepare(`UPDATE receipts SET business_no = ?, business_no_normalized = ?, paid_on = ?, approval_no = ?,
       total = ?, taxable_supply = ?, exempt = ?, vat = ?, expense_amount = ?, duplicate_state = 'none', duplicate_of = NULL WHERE id = ?`)
-      .run('000-00-00000', '0000000000', '2026-12-19', '00001001', 16000, 10000, 5000, 1000, 15000, secondId)
+      .run('000-00-00000', '0000000000', '2026-12-19', null, 16000, 10000, 5000, 1000, 15000, secondId)
   } finally {
     db.close()
   }
@@ -246,7 +247,161 @@ test('기존 DB의 중복 데이터도 재시작 시 의심으로 편입되고 �
   // Administrator explicitly confirms it is a separate transaction -> settlement eligible again.
   const resolved = reopened.store.resolveDuplicateSuspect(secondId, 'distinct')
   assert.equal(resolved?.duplicateState, 'none')
+  assert.equal(resolved?.duplicateResolution, 'distinct')
+  assert.equal(typeof resolved?.duplicateResolvedAt, 'string')
   assert.equal(resolved?.settlementEligible, true)
   const summary2 = await (await fetch(base2 + '/summary?month=2026-12')).json() as any
   assert.deepEqual([summary2.total.receiptCount, summary2.total.totalAmount], [2, 32000])
+
+  // Restart must not let backfill overwrite the persisted administrator decision.
+  await reopened.close()
+  clients.length = 0
+  const reopenedAgain = createApp({ dataDir })
+  clients.push(reopenedAgain)
+  const port3 = await reopenedAgain.listen(0, '127.0.0.1')
+  const base3 = `http://127.0.0.1:${port3}/api`
+  const list3 = await (await fetch(base3 + '/receipts?month=2026-12')).json() as any
+  const kept = list3.items.find((item: any) => item.id === secondId)
+  assert.equal(kept.duplicateState, 'none')
+  assert.equal(kept.duplicateResolution, 'distinct')
+  assert.equal(kept.settlementEligible, true)
+  assert.equal(kept.duplicateResolvedAt, resolved?.duplicateResolvedAt)
+  const summary3 = await (await fetch(base3 + '/summary?month=2026-12')).json() as any
+  assert.deepEqual([summary3.total.receiptCount, summary3.total.totalAmount], [2, 32000])
+})
+
+test('관리자 중복 결정은 distinct/duplicate를 구분하고 버전·상태 검사와 재시작 영속성을 지킨다', async (t) => {
+  const { dataDir, baseUrl, clients, app } = await start(t)
+  const suspectInput = {
+    ...base, approvalNo: null, merchantName: '합성 결정 A', businessNo: '999-99-99999', paidOn: '2026-12-23',
+    total: 12000, taxableSupply: 10000, exempt: 1000, vat: 1000,
+  }
+  const original = await post(baseUrl, suspectInput, 'res-a')
+  const suspect = await post(baseUrl, { ...suspectInput, merchantName: '합성 결정 B' }, 'res-b')
+  assert.equal(suspect.body.receipt.duplicateState, 'suspect')
+  assert.equal(suspect.body.receipt.duplicateResolution, null)
+  assert.equal(suspect.body.receipt.duplicateResolvedAt, null)
+  const originalId = original.body.receipt.id
+  const suspectId = suspect.body.receipt.id
+
+  assert.throws(() => app.store.resolveDuplicateSuspect(originalId, 'distinct', 1), (error: any) =>
+    error instanceof ValidationError && error.status === 409 && error.code === 'NOT_DUPLICATE_SUSPECT')
+  assert.throws(() => app.store.resolveDuplicateSuspect(suspectId, 'distinct', 99), (error: any) =>
+    error instanceof ValidationError && error.status === 409 && error.code === 'STALE_RECEIPT')
+  assert.throws(() => app.store.resolveDuplicateSuspect(suspectId, 'other' as any, 1), (error: any) =>
+    error instanceof ValidationError && error.status === 422 && error.code === 'INVALID_DUPLICATE_RESOLUTION')
+  assert.throws(() => app.store.resolveDuplicateSuspect(suspectId, 'distinct', 0), (error: any) =>
+    error instanceof ValidationError && error.status === 422 && error.code === 'INVALID_RECEIPT_VERSION')
+  assert.equal(app.store.getReceipt(suspectId)?.duplicateResolution, null, 'failed checks must not change the row')
+
+  // distinct: released once with the matching workflow version.
+  const distinct = app.store.resolveDuplicateSuspect(suspectId, 'distinct', 1)
+  assert.equal(distinct?.duplicateState, 'none')
+  assert.equal(distinct?.duplicateResolution, 'distinct')
+  assert.equal(distinct?.duplicateOf, null)
+  assert.equal(distinct?.settlementEligible, true)
+  assert.equal(typeof distinct?.duplicateResolvedAt, 'string')
+  assert.throws(() => app.store.resolveDuplicateSuspect(suspectId, 'duplicate', 1), (error: any) =>
+    error instanceof ValidationError && error.status === 409 && error.code === 'NOT_DUPLICATE_SUSPECT')
+  const summary = await (await fetch(baseUrl + '/summary?month=2026-12')).json() as any
+  assert.deepEqual([summary.total.receiptCount, summary.total.totalAmount], [2, 24000])
+
+  // Editing re-judges and clears the stale decision; restoring the matching amount becomes suspect again.
+  const edited = app.store.updateReceipt(
+    suspectId,
+    { ...app.store.getReceipt(suspectId)!, paidOn: '2026-10-23', total: 13000, vat: 1300, approvalNo: null },
+    1,
+    '1001',
+  )
+  assert.equal(edited?.duplicateState, 'none')
+  assert.equal(edited?.duplicateResolution, null)
+  assert.equal(edited?.duplicateResolvedAt, null)
+  const restored = app.store.updateReceipt(
+    suspectId,
+    { ...app.store.getReceipt(suspectId)!, paidOn: '2026-12-23', total: 12000, vat: 1000, approvalNo: null },
+    2,
+    '1001',
+  )
+  assert.equal(restored?.duplicateState, 'suspect')
+  assert.equal(restored?.duplicateResolution, null)
+  assert.equal(restored?.settlementEligible, false)
+
+  // duplicate: confirmed exclusion persists across restart and cannot be silently re-decided.
+  const confirmed = app.store.resolveDuplicateSuspect(suspectId, 'duplicate', 3)
+  assert.equal(confirmed?.duplicateState, 'suspect')
+  assert.equal(confirmed?.duplicateResolution, 'duplicate')
+  assert.equal(confirmed?.settlementEligible, false)
+  assert.equal(typeof confirmed?.duplicateResolvedAt, 'string')
+  assert.throws(() => app.store.resolveDuplicateSuspect(suspectId, 'distinct', 3), (error: any) =>
+    error instanceof ValidationError && error.status === 409 && error.code === 'DUPLICATE_ALREADY_RESOLVED')
+  const summaryExcluded = await (await fetch(baseUrl + '/summary?month=2026-12')).json() as any
+  assert.deepEqual([summaryExcluded.total.receiptCount, summaryExcluded.total.totalAmount], [1, 12000])
+  assert.equal((await fetch(baseUrl + '/receipts/' + suspectId)).status, 200)
+  assert.equal((await (await fetch(baseUrl + '/receipts/' + suspectId)).json() as any).receipt.duplicateResolution, 'duplicate')
+
+  await app.close()
+  clients.length = 0
+  const reopened = createApp({ dataDir })
+  clients.push(reopened)
+  const port2 = await reopened.listen(0, '127.0.0.1')
+  const base2 = `http://127.0.0.1:${port2}/api`
+  const afterRestart = await (await fetch(base2 + '/receipts/' + suspectId)).json() as any
+  assert.equal(afterRestart.receipt.duplicateState, 'suspect')
+  assert.equal(afterRestart.receipt.duplicateResolution, 'duplicate')
+  assert.equal(afterRestart.receipt.settlementEligible, false)
+  assert.equal(afterRestart.receipt.duplicateResolvedAt, confirmed?.duplicateResolvedAt)
+  const summaryAfterRestart = await (await fetch(base2 + '/summary?month=2026-12')).json() as any
+  assert.deepEqual([summaryAfterRestart.total.receiptCount, summaryAfterRestart.total.totalAmount], [1, 12000])
+})
+
+test('현재 강한 중복인 과거 자료는 distinct로 해제할 수 없고 duplicate 확정만 허용한다', async (t) => {
+  const { dataDir, baseUrl, clients, app } = await start(t)
+  const first = await post(baseUrl, base, 'strong-legacy-1')
+  assert.equal(first.status, 201)
+  const secondInput = {
+    ...base, approvalNo: '00008001', merchantName: '합성 강한 후보', businessNo: '888-88-88888',
+    paidOn: '2026-12-29', total: 11000, taxableSupply: 9000, exempt: 1000, vat: 1000,
+  }
+  const second = await post(baseUrl, secondInput, 'strong-legacy-2')
+  assert.equal(second.status, 201)
+  const firstId = first.body.receipt.id
+  const secondId = second.body.receipt.id
+  await app.close()
+  clients.length = 0
+
+  // Simulate a historical row that is now a strong duplicate (e.g. created before strict rules).
+  const db = new DatabaseSync(join(dataDir, 'khuddak.sqlite'))
+  try {
+    db.prepare(`UPDATE receipts SET business_no = ?, business_no_normalized = ?, paid_on = ?, approval_no = ?,
+      total = ?, taxable_supply = ?, exempt = ?, vat = ?, expense_amount = ?,
+      duplicate_state = 'suspect', duplicate_of = ?, duplicate_resolution = NULL, duplicate_resolved_at = NULL
+      WHERE id = ?`)
+      .run('000-00-00000', '0000000000', '2026-12-19', '00001001', 16000, 10000, 5000, 1000, 15000, firstId, secondId)
+  } finally {
+    db.close()
+  }
+  const reopened = createApp({ dataDir })
+  clients.push(reopened)
+  const port2 = await reopened.listen(0, '127.0.0.1')
+  const base2 = `http://127.0.0.1:${port2}/api`
+  const before = reopened.store.getReceipt(secondId)
+  assert.equal(before?.duplicateState, 'suspect')
+  assert.equal(before?.duplicateResolution, null)
+
+  assert.throws(() => reopened.store.resolveDuplicateSuspect(secondId, 'distinct', 1), (error: any) =>
+    error instanceof ValidationError && error.status === 409 && error.code === 'DUPLICATE_RECEIPT')
+  const stillSuspect = reopened.store.getReceipt(secondId)
+  assert.equal(stillSuspect?.duplicateState, 'suspect')
+  assert.equal(stillSuspect?.duplicateResolution, null)
+  assert.equal(stillSuspect?.settlementEligible, false)
+  const summaryBlocked = await (await fetch(base2 + '/summary?month=2026-12')).json() as any
+  assert.deepEqual([summaryBlocked.total.receiptCount, summaryBlocked.total.totalAmount], [1, 16000])
+
+  // Confirming duplicate remains an explicit, persistent exclusion.
+  const confirmed = reopened.store.resolveDuplicateSuspect(secondId, 'duplicate', 1)
+  assert.equal(confirmed?.duplicateState, 'suspect')
+  assert.equal(confirmed?.duplicateResolution, 'duplicate')
+  assert.equal(confirmed?.settlementEligible, false)
+  const summaryConfirmed = await (await fetch(base2 + '/summary?month=2026-12')).json() as any
+  assert.deepEqual([summaryConfirmed.total.receiptCount, summaryConfirmed.total.totalAmount], [1, 16000])
 })
