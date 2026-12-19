@@ -145,6 +145,33 @@ function readAccountsFromSheet(sheet: XlsxSheet): Account[] {
   return [...accounts.values()]
 }
 
+// 원본 N·O열에서 실제 확인한 이름만 사용한다. 접두사만 보고 새 계정을 추정하지 않는다.
+function expenseCategories(bytes: Buffer) {
+  const verified = new Map<string, '판관' | '제조' | null>()
+  let source: XlsxWorkbook
+  try {
+    source = readXlsx(bytes, name => {
+      const key = compact(name)
+      return key.includes('전표조회') && key.includes('수정전') &&
+        !EXCLUDED_SHEET_MARKERS.some(x => key.includes(x))
+    })
+  } catch (error) {
+    if (!(error instanceof XlsxReadError)) throw error
+    return verified
+  }
+  for (const {rows} of source.sheets) {
+    const header = rows.findIndex(r => cellLabel(r[13]) === '비용구분' && cellLabel(r[14]) === '계정과목')
+    if (header < 0) continue
+    for (const row of rows.slice(header+1)) {
+      const name = cellLabel(row[14])
+      const value = cellLabel(row[13])
+      const expected = name.startsWith('(판)') ? '판관' : name.startsWith('(제)') ? '제조' : null
+      if (expected && verified.get(name) !== null) verified.set(name, value === expected ? expected : null)
+    }
+  }
+  return verified
+}
+
 export function withWorkbookAccounts(base: LookupCatalog, bytes: Buffer): LookupCatalog {
   const workbook = readMappingWorkbook(bytes)
   const accounts: Account[] = base.listAccounts().map(cloneAccount)
@@ -173,8 +200,13 @@ export function withWorkbookAccounts(base: LookupCatalog, bytes: Buffer): Lookup
     }
   }
 
+  const categories = workbook ? expenseCategories(bytes) : new Map<string, null>()
   return {
     source: base.source,
+    confirmedExpenseCategory(account) {
+      const name = byAccount.get(account)?.name
+      return name ? categories.get(name) ?? null : null
+    },
     listEmployees(query) {
       return base.listEmployees(query)
     },

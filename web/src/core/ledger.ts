@@ -120,6 +120,7 @@ export function transactions(rows:Line[], scans:Scan[]=[]):Transaction[] {
         (!source.warning||source.corrected) && won(source.total)!==null
         ? uniqueCosts(candidates,source.total!-tax.debit!) : null
       if(!match) {
+        unresolved.add(tax)
         for(const c of candidates) unresolved.add(c)
         continue
       }
@@ -128,6 +129,7 @@ export function transactions(rows:Line[], scans:Scan[]=[]):Transaction[] {
     }
     for(const [tax,match] of proposals) {
       if(match.some(c=>claims.get(c)!==1)) {
+        unresolved.add(tax)
         for(const c of match) unresolved.add(c)
         continue
       }
@@ -151,7 +153,7 @@ export function transactions(rows:Line[], scans:Scan[]=[]):Transaction[] {
       // 같은 사업자의 반복 결제에서 위치만으로 결정된 짝은 사용자가 확인한다.
       const repeated=choices.length>1 && (!first.amount || unresolved.has(first.cost) ||
         choices.some(c=>c!==first && c.amount && c.cost.debit===first.cost.debit))
-      result.push(transaction(first.cost,tax,repeated || first!==choices[0]))
+      result.push(transaction(first.cost,tax,unresolved.has(tax) || repeated || first!==choices[0]))
     }
     for(const cost of expenses) if(!used.has(cost)) result.push(transaction(cost,null,unresolved.has(cost)))
   }

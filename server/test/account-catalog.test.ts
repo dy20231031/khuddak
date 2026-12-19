@@ -420,3 +420,16 @@ test('개발용 파일과 같은 80행 분포에서 계정·세목 수와 제외
     false,
   )
 })
+
+test('S열은 원장과 매핑표의 명칭·접두사가 모두 일치할 때만 허용한다',()=>{
+  const columns=(n:string,o:string)=>[...Array(13).fill(null),n,o]
+  const bytes=buildXlsx([
+    {name:MAPPING_SHEET,rows:[HEADER,['(제)재료','재료'],['(판)소모','문구'],['(제)없음','기타']]},
+    {name:'전표조회_오류 수정 전(원본)',rows:[columns('비용구분','계정과목'),
+      columns('제조','(제)재료'),columns('판관','(판)소모'),columns('제조','(판)소모')]},
+    {name:'전표조회_오류 수정 후',rows:[columns('비용구분','계정과목'),columns('제조','(제)없음')]},
+  ])
+  const lookup=withWorkbookAccounts(createSyntheticLookup(),bytes)
+  assert.deepEqual(['(제)재료','(판)소모','(제)없음','(판)미등록'].map(a=>lookup.confirmedExpenseCategory?.(a)),
+    ['제조',null,null,null])
+})

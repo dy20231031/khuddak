@@ -1,6 +1,21 @@
-import {useEffect,useState,type ReactNode} from 'react'
+import {useEffect,useRef,useState,type ReactNode} from 'react'
 import {type Evidence,won as validWon} from '../core/review'
 import {won} from './api'
+
+
+export function ZoomPhoto({src,alt}:{src:string;alt:string}) {
+  const [open,setOpen]=useState(false)
+  const dialog=useRef<HTMLDialogElement>(null)
+  return <>
+    <button type="button" className="zoom-photo" aria-label={alt+' 확대'} onClick={()=>{setOpen(true);dialog.current?.showModal()}}>
+      <img src={src} alt={alt}/>
+    </button>
+    <dialog className="photo-dialog" ref={dialog} onClose={()=>setOpen(false)} aria-label={alt+' 확대 보기'}>
+      <button type="button" className="btn" onClick={()=>dialog.current?.close()}>닫기</button>
+      {open&&<img src={src} alt={alt+' 확대본'}/>}
+    </dialog>
+  </>
+}
 
 const glyphs={
   receipt:'M5 3h14v18l-3.5-2-3.5 2-3.5-2L5 21ZM9 8h6M9 12h4',
