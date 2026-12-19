@@ -1,6 +1,7 @@
 import {randomBytes, timingSafeEqual} from 'node:crypto'
 import {existsSync, readFileSync, writeFileSync} from 'node:fs'
 import type {IncomingMessage,ServerResponse} from 'node:http'
+import {TLSSocket} from 'node:tls'
 import {join} from 'node:path'
 import type {LookupCatalog, Employee} from '../server/src/lookup.ts'
 import {normalizeEmployeeNo, ValidationError} from '../server/src/domain.ts'
@@ -45,7 +46,9 @@ export function sessions(codes:Codes,lookup:LookupCatalog) {
   const records=new Map<string,Entry>()
   const attempts=new Map<string,number[]>()
   const id=(req:IncomingMessage)=>/(?:^|;\s*)kd_session=([a-f0-9]{64})(?:;|$)/.exec(req.headers.cookie??'')?.[1]??''
-  const cookie=(token:string,life:number)=>'kd_session='+token+'; Path=/; HttpOnly; SameSite=Strict; Max-Age='+life
+  const cookie=(req:IncomingMessage,token:string,life:number)=>
+    'kd_session='+token+'; Path=/; HttpOnly; SameSite=Strict; Max-Age='+life+
+    (req.socket instanceof TLSSocket ? '; Secure' : '')
   const current=(req:IncomingMessage)=>{
     const entry=records.get(id(req))
     if(!entry || entry.expires<Date.now())return null
@@ -60,7 +63,7 @@ export function sessions(codes:Codes,lookup:LookupCatalog) {
     if(req.method==='GET')return reply(res,{user:current(req)})
     if(req.method==='DELETE'){
       records.delete(id(req))
-      res.setHeader('Set-Cookie',cookie('',0))
+      res.setHeader('Set-Cookie',cookie(req,'',0))
       return reply(res,{user:null})
     }
     if(req.method!=='POST')throw new ValidationError(405,'METHOD','지원하지 않는 요청입니다.')
@@ -85,7 +88,7 @@ export function sessions(codes:Codes,lookup:LookupCatalog) {
     const token=randomBytes(32).toString('hex')
     records.delete(id(req))
     records.set(token,{user,expires:now+duration*1000})
-    res.setHeader('Set-Cookie',cookie(token,duration))
+    res.setHeader('Set-Cookie',cookie(req,token,duration))
     return reply(res,{user})
   }
   return {scope,handle}
