@@ -202,7 +202,7 @@ export function BuroHome(props:HomeProps){
       <div className="flex flex-col gap-4 p-6">
         <div className="flex justify-between items-center">
           <h2 className="text-[22px] font-semibold">{sheets[sheet]}</h2>
-          <button className="w-10 h-10 rounded-full bg-surface-container-low" aria-label="닫기" onClick={()=>dialog.current?.close()}><span className="material-symbols-outlined">close</span></button>
+          <button className="w-10 h-10 rounded-full bg-surface-container-low flex items-center justify-center" aria-label="닫기" onClick={()=>dialog.current?.close()}><span className="material-symbols-outlined">close</span></button>
         </div>
         {sheet==='help'&&<p>{guest?'합성 예시입니다. 사원은 사번과 접근 코드로, 관리자는 관리자 접근 코드로 로그인하세요.':'사원과 프로젝트는 합성 목록입니다.'}</p>}
         {sheet==='alerts'&&!guest&&(!pending.length?<p>확인할 영수증이 없습니다.</p>:pending.map(r=>
