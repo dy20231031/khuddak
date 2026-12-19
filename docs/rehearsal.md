@@ -54,12 +54,17 @@ node --disable-warning=ExperimentalWarning web/e2e/process-restart.mjs
 node --disable-warning=ExperimentalWarning web/e2e/employee-month.mjs
 node --disable-warning=ExperimentalWarning web/e2e/camera-fallback.mjs
 node --disable-warning=ExperimentalWarning web/e2e/batch-recovery.mjs
+node --disable-warning=ExperimentalWarning web/e2e/review-panel.mjs
+$env:KHUDDAK_ENSWER = '1'
+node --disable-warning=ExperimentalWarning web/e2e/review-panel.mjs
 node demo/generate.mjs
 node --disable-warning=ExperimentalWarning web/e2e/documents.mjs ../demo-samples
 node --disable-warning=ExperimentalWarning web/e2e/enswer.mjs ../demo-samples
 ```
 
 ## 12월 19일 자동 검사 기록
+
+- 관리자 대조표는 개발1이 Chrome에서, 개발2가 Edge에서 확인했다. 원본 파일 수를 별도로 표시하는 통합본에서 Edge 기본 235건이 14.84초, 엔서 포함 259건이 16.69초에 통과했다. 360px 화면에서는 긴 전표를 아래로 스크롤해 검토한다. 합성 긴 전표행을 추가해 360·390·1280·1440px에서 검토 완료와 취소, 각 기록 조회 버튼의 144개 지점을 확인했다. 엔서와 겹친 지점은 없었다.
 
 - 사원의 월 전체 건수·결제액·비용처리액을 320·360·390·768·1024·1440px에서 확인했다. 보완 요청 1건으로 좁힌 목록에서 두 종류의 엑셀은 해당 사원의 월 전체 5건을 출력했다. 미인식·실제 0원·빈 달과 조회 실패 후 재시도를 구분했다.
 - Edge 360·390px에서 카메라용 입력과 앨범용 입력, 취소, 같은 사진 재선택, 교체 취소, 늦게 도착한 변환 결과 무시를 확인했다. 기기 자체의 촬영과 권한 거절은 이 검사에 포함되지 않는다.
