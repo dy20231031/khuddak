@@ -58,6 +58,7 @@ ASSIGNMENT = re.compile(NAME + r"""['"]?\s*[:=]\s*['"`]\s*(?!\$\{)([^\s,'"`}]+)"
 SETTING = re.compile(r'^[ \t]*(?:export\s+|\$env:)?' + NAME + r'\s*=\s*\S', re.M | re.I)
 # Existing synthetic transport tests inject these harmless, explicitly scoped fixtures.
 TEST_VALUES = {
+    'test/admin-connections.test.mjs': {'https://onsite.invalid/v1'},
     'test/access.test.mjs': {'https://mock.invalid/v1'},
     'test/deployment.test.mjs': {'mock', 'https://mock.invalid'},
     'test/preview.test.mjs': {'do-not-pass', 'secret'},

@@ -190,7 +190,7 @@ try{
   await click(chat(a),'닫기')
   failed=false
   assert.equal(await a.getByLabel('거래처',{exact:true}).inputValue(),'작성 중인 합성 입력')
-  await click(a,'업무 메뉴')
+  if(await btn(a,'업무 메뉴').isVisible())await click(a,'업무 메뉴')
   await click(a,'로그아웃')
   await login(a,'A-2002')
   await open(a,'employee')

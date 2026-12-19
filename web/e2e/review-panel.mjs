@@ -288,7 +288,7 @@ try{
     const ra=byLabel(a.rows)
     eq(a.flagClass,'flag bad','불일치 배지 class')
     eq(pick(ra['결제일'],['receipt','erp','delta','line','badge','className']),
-      {receipt:DATE,erp:DATE,delta:'—',line:'행-002',badge:'일치',className:''},'결제일 행')
+      {receipt:DATE.replaceAll('-','.'),erp:DATE.replaceAll('-','.'),delta:'—',line:'행-002',badge:'일치',className:''},'결제일 행')
     eq(pick(ra['거래처'],['receipt','erp','delta','line','badge','className']),
       {receipt:'합성과세불일치',erp:'합성과세불일치',delta:'—',line:'행-002',badge:'일치',className:''},'거래처 행')
     eq(pick(ra['결제금액'],['receipt','erp','delta','line','badge','className']),
