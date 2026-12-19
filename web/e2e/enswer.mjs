@@ -158,6 +158,11 @@ try{
   await open(a,'employee')
   await snapshot(a,'employee')
   await recommendations(a,'employee')
+  const mine=await ask(a,'이번 달 내 승인 금액은?',true)
+  assert.equal(mine.kind,'clarify')
+  assert.match(mine.answer,/내 영수증/)
+  assert.doesNotMatch(mine.answer,/12,345원|87,654원|99,999원/)
+  await click(chat(a),'새 대화')
   assert.match((await ask(a,scenarios.employee[0])).answer,/12,345원/)
   const first=await ask(a,scenarios.employee[2])
   const key=calls.at(-1).conversation
@@ -192,8 +197,22 @@ try{
   failed=false
   assert.equal(await a.getByLabel('거래처',{exact:true}).inputValue(),'작성 중인 합성 입력')
   if(await btn(a,'업무 메뉴').isVisible())await click(a,'업무 메뉴')
-  await click(a,'로그아웃')
+  // Cancel once, then explicitly discard the synthetic draft before switching employees.
+  async function confirmLogout(leave) {
+    const request=a.waitForEvent('dialog')
+    const press=click(a,'로그아웃')
+    const dialog=await request
+    const question=dialog.message()
+    if(leave)await dialog.accept()
+    else await dialog.dismiss()
+    await press
+    assert.match(question,/작성 중인 내용과 임시저장/)
+  }
+  await confirmLogout(false)
+  assert.equal(await a.getByLabel('거래처',{exact:true}).inputValue(),'작성 중인 합성 입력')
+  await confirmLogout(true)
   await login(a,'A-2002')
+  assert.equal(await btn(a,'이어서 작성').count(),0)
   await open(a,'employee')
   assert.doesNotMatch(await chat(a).innerText(),/4,507원|12,345원|일시 중단/)
   assert.match((await ask(a,scenarios.employee[0])).answer,/87,654원/)
@@ -205,6 +224,11 @@ try{
   await open(admin,'admin')
   await snapshot(admin,'admin')
   await recommendations(admin,'admin')
+  const approval=await ask(admin,'이번 달 전체 승인 금액은?',true)
+  assert.equal(approval.kind,'clarify')
+  assert.match(approval.answer,/실제 정산 대상/)
+  assert.doesNotMatch(approval.answer,/99,999원/)
+  await click(chat(admin),'새 대화')
   assert.match((await ask(admin,scenarios.admin[0])).answer,/99,999원/)
   const project=await ask(admin,scenarios.admin[1])
   assert.ok(project.cards?.length&&project.tables?.length)

@@ -591,6 +591,14 @@ export function clarifyConditions(
   if (/제외|빼고|빼면|빼서|뺀|말고|제하고|아닌/.test(question)) {
     return '제외 조건을 적용할 수 없어요. 포함할 대상 한 곳을 지정해 주세요.'
   }
+  // The ERP column name 승인금액 refers to card payments, including receipts awaiting review.
+  // Don't silently substitute that metric for an ambiguous request about approvals.
+  if (/미\s*승인|승인\s+금액|승인\s*액/.test(question)) {
+    const review = scope.role === 'admin'
+      ? '관리자가 승인한 합계는 월별 집계의 ‘실제 정산 대상’에서 확인하세요.'
+      : '관리자 승인 여부는 내 영수증의 ‘승인 완료’에서 확인하세요.'
+    return review + ' 카드 결제 합계를 보려면 ‘이번 달 결제 총액’으로 물어봐 주세요.'
+  }
   if (/승인(?!\s*(?:금액|액))|보완|반려|재제출|제출\s*(?:완료|된|한|대기|중)|처리\s*완료|approved|returned|submitted/i.test(question)) {
     return '개별 처리 상태로 한정할 수 없어요. 전체 사용 금액이나 처리가 필요한 영수증으로 물어봐 주세요.'
   }
