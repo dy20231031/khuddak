@@ -47,12 +47,16 @@ node --disable-warning=ExperimentalWarning web/e2e/rehearsal.mjs --ocr
 node --disable-warning=ExperimentalWarning web/e2e/resilience.mjs
 node --disable-warning=ExperimentalWarning web/e2e/monthly.mjs
 node --disable-warning=ExperimentalWarning web/e2e/session-change.mjs
+node --disable-warning=ExperimentalWarning web/e2e/https-restart.mjs
 node demo/generate.mjs
 node --disable-warning=ExperimentalWarning web/e2e/documents.mjs ../demo-samples
 node --disable-warning=ExperimentalWarning web/e2e/enswer.mjs ../demo-samples
 ```
 
 ## 12월 19일 자동 검사 기록
+
+- 로컬 HTTPS와 임시 인증서로 Edge 독립 세션 네 개를 열어 둔 채 서버를 종료하고 같은 주소와 저장소로 다시 시작했다. 종료는 1.01~1.03초, 재기동과 상태 점검은 0.10초 이내였다. 이전 쿠키 거부, 재인증, 사진 일치, 보완 사유, 재제출·승인 이력 및 사원별 엑셀을 확인했다. Windows 프로세스와 실제 휴대폰의 재시작은 이 검사 범위에 포함하지 않았다.
+- 엔서에서 사원 4개와 관리자 5개 추천을 한 번씩 눌러 각 1회 요청, 답변 첫 줄, 후속 조건, 최소화·복원·초기화, 세션 교체, 합성 엑셀·PDF 대조 결과를 확인했다. 규칙 기반으로 실행했으며 사내 모델이나 실제 ERP API를 호출하지 않았다.
 
 - 로그인한 Edge 세션 네 개에서 사원 등록, 두 기기 편집·월별 엑셀, 관리자 ERP 대조·검토 기록, 삭제 후 재조회, 두 사원의 격리와 보완·승인을 검사했다. 직접 입력판 17.69초, 합성 사진을 로컬 OCR로 읽은 실행은 31.79초였다.
 - OCR 빈 응답·단절·중단, 저장 뒤 응답 유실, 관리자 모의 오류를 포함한 장애 검사 네 항목이 세 번 연속 통과했다. 통합본에서 재현한 한 회는 5.95초였다.

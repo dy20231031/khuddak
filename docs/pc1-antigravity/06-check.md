@@ -8,7 +8,7 @@
 
 4. 모바일 자동 입력은 사용자 확인을 거친다. 선택 과제인 해외 영수증은 지원 시에만 거래처·품목 번역과 전액 비용처리 시안을 추가한다. 기본 국내 흐름에서는 숨긴다.
 
-5. 개발1은 #34 내부 기능과 #9 독립 검사 결과를 각각 보고한다. 개발2는 공통 화면·권한·데이터 통합, 개발3은 디자인과 실제 사용성 검수를 담당한다.
+5. 개발1은 #34 내부 기능, #9 독립 화면 검사, OCR 저장·내보내기와 복구 검증을 보고한다. 개발2가 양쪽 웹, 모바일, 엔서 창, 권한, 데이터와 시연을 통합한다. 화면 사용성은 개발1이 독립 검증하고 개발2가 통합본에서 확인한다.
 
 ## 실행 확인
 
@@ -21,6 +21,10 @@ node --test test/access.test.mjs
 node web/e2e/rehearsal.mjs --ocr
 node web/e2e/resilience.mjs
 node web/e2e/monthly.mjs
+node web/e2e/session-change.mjs
+node web/e2e/https-restart.mjs
+node demo/generate.mjs
+node web/e2e/enswer.mjs ../demo-samples
 ```
 
 web/e2e/rehearsal.mjs의 브라우저 및 로컬 OCR 환경을 먼저 확인한다. 합성 데이터로 360·390·1280·1440px에서 가로 넘침, 입력·저장·다운로드, 역할별 노출을 확인한다. 에뮬레이션과 실기기 카메라 결과는 분리한다.
