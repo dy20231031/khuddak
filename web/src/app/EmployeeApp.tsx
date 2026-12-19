@@ -61,7 +61,7 @@ export function EmployeeApp({user,settings}:{user:Employee;settings:Settings}){
   const camera=useRef<HTMLInputElement>(null),picker=useRef<HTMLInputElement>(null)
   const controller=useRef<AbortController|null>(null)
   const locked=useRef(false),key=useRef(crypto.randomUUID())
-  const photoReturn=useRef<{stage:'amount'|'usage';file?:File;origin:string;approval:boolean;key:string}|null>(null)
+  const photoReturn=useRef<{stage:'amount'|'usage';file?:File;origin:string;approval:boolean;key:typeof key.current}|null>(null)
   const selection=useRef(0)
   const [preparing,prepare]=useState(false)
   const image=useObjectURL(file)
