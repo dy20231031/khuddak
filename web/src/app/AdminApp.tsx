@@ -28,10 +28,13 @@ function ComparePanel({status,rows,reasons,confirmed,busy,onConfirm}:PanelProps)
     <div className="section-title"><h3>항목별 대조</h3>
       <button className={confirmed?'btn':'btn primary'} disabled={busy} onClick={onConfirm}><Icon name="check"/>{confirmed?'검토 취소':'검토 완료'}</button></div>
     <small>차액은 ERP에서 영수증을 뺀 값입니다.</small>
-    <div className="table-scroll"><table><thead><tr><th>항목</th><th>영수증</th><th>ERP</th><th>차액</th><th>전표행</th></tr></thead>
+    <div className="table-scroll"><table aria-label="항목별 대조"><thead><tr>
+      {['항목','영수증','ERP','차액','전표행'].map(label=><th scope="col" key={label}>{label}</th>)}
+    </tr></thead>
       <tbody>{rows.map(r=><tr key={r.label} className={r.equal===false?'different':r.equal===null?'absent':''}>
-        <th>{r.label}<small>{r.equal===null?'미확인':r.equal?'일치':'다름'}</small></th>
-        <td>{r.receipt}</td><td>{r.erp}</td><td>{r.delta}</td><td>{r.line}</td>
+        <th scope="row">{r.label}<small>{r.equal===null?'미확인':r.equal?'일치':'다름'}</small></th>
+        <td data-label="영수증">{r.receipt}</td><td data-label="ERP">{r.erp}</td>
+        <td data-label="차액">{r.delta}</td><td data-label="전표행" className="source-line">{r.line}</td>
       </tr>)}</tbody></table></div>
     <div className="explanation"><Flag value={status}/><div>{reasons.map(r=><p key={r}>{r}</p>)}
       {rows.filter(r=>r.suggestion).map(r=><b key={r.label}>{r.label} 권장값 {r.suggestion}</b>)}</div></div>

@@ -145,11 +145,19 @@ textarea{width:100%;resize:vertical;min-height:92px;border:1px solid #bccade;bor
 .proof figcaption{color:var(--muted);font-size:14px}
 .proof img{display:block;max-height:56px;max-width:100%;object-fit:contain;border-radius:4px}
 .compare{border-top:1px solid var(--border);padding-top:16px}
-.compare table th,.compare table td{padding:12px 10px}
+.compare table{table-layout:fixed}
+.compare table th,.compare table td{padding:12px 10px;overflow-wrap:anywhere;line-height:1.48}
+.compare table th:not(:first-child),.compare table td{text-align:right;font-variant-numeric:tabular-nums}
+.compare thead th:first-child{width:20%}
+.compare thead th:last-child{width:19%}
+.compare .source-line{font-size:14px;white-space:normal}
+.compare .different td:nth-child(4){font-weight:700}
+.compare tbody th small{font-weight:500}
 .compare tbody th{background:transparent}
 .compare table small{display:block;font-size:13px}
 .compare .different,.different th,.different small{color:#9f1239;background:#fee2e2}
 .compare .absent small{color:#8a4009}
+.compare .absent{background:#fff8e6}
 .explanation{display:flex;align-items:flex-start;gap:12px}
 .explanation b{font-size:16px}.explanation div{gap:4px}
 summary{cursor:pointer;color:var(--main);font-size:16px;font-weight:600}
@@ -229,14 +237,25 @@ summary{cursor:pointer;color:var(--main);font-size:16px;font-weight:600}
   .drop{padding:16px;gap:12px;font-size:16px}
   .drop small{font-size:13px}
   .candidate{flex-wrap:wrap}
-  .compare .table-scroll table{min-width:0}
-  .compare thead{display:none}
-  .compare tr{display:grid;grid-template-columns:1fr 1fr;gap:8px;padding:12px;border-bottom:1px solid var(--border)}
-  .compare tr>th{grid-column:1/-1;display:flex;gap:12px;align-items:center}
-  .compare tr>td,.compare tr>th{border:0;padding:0}
-  .compare td::before{display:block;font-size:12px;font-weight:500;opacity:.9}
-  .compare td:nth-child(2)::before{content:"영수증"}.compare td:nth-child(3)::before{content:"ERP"}
-  .compare td:nth-child(4)::before{content:"차액"}.compare td:nth-child(5)::before{content:"전표행"}
+  .compare .section-title{align-items:center}
+  .compare .section-title .btn{padding-inline:10px}
+  .compare .table-scroll{overflow:visible;max-height:none}
+  .compare .table-scroll table,.compare tbody{display:block;min-width:0}
+  .compare thead{position:absolute;clip-path:inset(50%);width:1px;height:1px;overflow:hidden}
+  .compare tr{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px 14px;padding:14px 10px;border-bottom:1px solid var(--border)}
+  .compare tr>th{grid-column:1/-1;display:flex;justify-content:space-between;gap:12px;align-items:center}
+  .compare table tr>td,.compare table tr>th{border:0;padding:0}
+  .compare td::before{content:attr(data-label);display:block;font-size:13px;font-weight:500;opacity:.9;margin-bottom:2px}
+  .compare td.source-line{font-size:14px}
+  .compare .explanation{flex-wrap:wrap}
+  .queue-items{max-height:260px}
+  .review-grid .detail{padding:16px}
+  .queue-item{padding:12px}
+  .queue-item span{flex-wrap:wrap}
+  .queue-item span b{flex:1}
+  .metrics.filters button{padding:8px 4px;min-height:64px}
+  .segmented{flex-wrap:wrap}
+  .segmented button{flex:1 1 76px}
 }
 .wide-table,.table-scroll{max-height:65vh;overflow:auto}
 .wide-table thead th,.table-scroll thead th{position:sticky;top:0;z-index:1;background:#f5f8fe}
