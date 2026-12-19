@@ -20,7 +20,7 @@ export type Account = {
 
 export interface LookupCatalog {
   confirmedExpenseCategory?(account: string): '판관' | '제조' | null
-  readonly source: 'synthetic'
+  readonly source: 'synthetic' | 'erp'
   listEmployees(query?: string): Employee[]
   listProjects(query?: string): Project[]
   listAccounts(): Account[]

@@ -6,10 +6,12 @@ import {normalizeEmployeeNo,ValidationError} from '../server/src/domain.ts'
 import {accessCodes,jsonBody,reply,sessions,type Codes} from './session.ts'
 import {visionEndpoint} from './vision.ts'
 import {previewDocument} from './preview.ts'
+import {erpCatalog} from './erp-catalog.ts'
+import {modelSettings} from './model-settings.ts'
 import {recognition} from './recognition.ts'
 import {confirmations} from './confirmation.ts'
-import {decideReceipt} from './workflow.ts'
 import {enswerEndpoint} from './enswer.ts'
+import {decideReceipt} from './workflow.ts'
 
 const root=resolve(import.meta.dirname,'..')
 const types:Record<string,string>={html:'text/html; charset=utf-8',js:'text/javascript; charset=utf-8',
@@ -20,12 +22,16 @@ export function createService(options:{dataDir:string;lookup?:LookupCatalog;code
   const {dataDir}=options
   const env=options.env??process.env
   mkdirSync(dataDir,{recursive:true,mode:0o700})
-  const lookup=options.lookup??createSyntheticLookup()
-  const auth=sessions(options.codes??accessCodes(dataDir,lookup),lookup)
+  const base=options.lookup??createSyntheticLookup()
+  const auth=sessions(options.codes??accessCodes(dataDir,base),base)
+  const erp=erpCatalog(base,env,options.send??fetch)
+  const {lookup}=erp
   const enswer=env.KHUDDAK_ENSWER==='1'
-  const ask=enswerEndpoint(enswer,lookup,auth.scope)
+  const ask=enswerEndpoint(enswer,base,auth.scope)
   const reviews=confirmations(dataDir)
   const ai=recognition(env,undefined,options.send)
+  const models=modelSettings(env,options.send,ai)
+  const connections=()=>({erp:erp.describe(),ai:models.describe(),locked:env.KHUDDAK_PROFILE==='submission'})
   const vision=visionEndpoint(env,ai)
   const assets=options.assets??join(root,'web','dist')
   const app=createApp({dataDir,lookup,scope:auth.scope,extension:async(req,res,url,store)=>{
@@ -53,9 +59,51 @@ export function createService(options:{dataDir:string;lookup?:LookupCatalog;code
     if(path==='/api/session')return auth.handle(req,res)
     if(path==='/api/health'&&req.method==='GET')return reply(res,{status:'ok',service:'khuddak'})
     const user=auth.scope(req)
-    if(path==='/api/settings'&&req.method==='GET')
-      return reply(res,{provider:ai.describe(),workbookAccounts:options.workbookAccounts??0,organization:lookup.source,
-        profile:env.KHUDDAK_PROFILE??'local',enswer})
+    const admin=()=>{
+      if(auth.scope(req).role!=='admin')throw new ValidationError(403,'ADMIN','관리자 권한이 필요합니다.')
+    }
+    if(path==='/api/settings'&&req.method==='GET'){
+      const current=models.company()
+      const provider=current?{...current,externalEnabled:ai.externalEnabled}:{
+        enabled:false,model:null,source:'로컬 OCR',recognition:'LOCAL_OCR',configured:'LOCAL_OCR',externalEnabled:ai.externalEnabled}
+      return reply(res,{provider,workbookAccounts:options.workbookAccounts??0,organization:lookup.source,
+        profile:env.KHUDDAK_PROFILE??'local',enswer,...(user.role==='admin'?{reviewModel:models.describe().kind}:{})})
+    }
+    if(path==='/api/admin/connections'){
+      admin()
+      if(req.method==='GET')return reply(res,connections())
+      if(req.method!=='POST')throw new ValidationError(405,'METHOD','지원하지 않는 요청입니다.')
+      if(env.KHUDDAK_PROFILE==='submission')throw new ValidationError(403,'PROFILE','제출 서버에서는 연결할 수 없습니다.')
+      const body=await jsonBody(req,4096)
+      admin()
+      if(body.action==='connect'){
+        const check=await erp.connect(body,admin)
+        return reply(res,{...connections(),check})
+      }
+      if(body.action==='disconnect')erp.clear()
+      else if(body.action==='model')await models.apply(body,admin)
+      else throw new ValidationError(422,'ACTION','설정 항목을 확인하세요.')
+      return reply(res,connections())
+    }
+    if(path==='/api/admin/review'&&req.method==='POST'){
+      admin()
+      const body=await jsonBody(req)
+      admin()
+      return reply(res,await models.check(body))
+    }
+    if(path==='/api/lookups/projects/search'&&req.method==='POST'){
+      const body=await jsonBody(req,1024)
+      auth.scope(req)
+      return reply(res,{items:await erp.search(typeof body.query==='string'?body.query:'',()=>auth.scope(req))})
+    }
+    if(path==='/api/lookups/employees/search'&&req.method==='POST'){
+      const body=await jsonBody(req,1024)
+      auth.scope(req)
+      const query=typeof body.query==='string'?body.query.trim():''
+      return reply(res,{items:query?lookup.listEmployees(query).slice(0,10):[]})
+    }
+    if(path==='/api/lookups/projects'&&req.method==='GET')
+      return reply(res,{source:lookup.source,items:lookup.source==='erp'&&user.role!=='admin'?[]:lookup.listProjects(url.searchParams.get('q')??undefined)})
     if(path==='/api/enswer/ask')return ask(req,res,store)
     const history=/^\/api\/receipts\/([^/]+)\/workflow$/.exec(path)
     if(history){
@@ -88,7 +136,11 @@ export function createService(options:{dataDir:string;lookup?:LookupCatalog;code
     }
     if(path.startsWith('/api/reviews')||path.startsWith('/api/onsite')){
       if(user.role!=='admin')throw new ValidationError(403,'ADMIN','관리자 권한이 필요합니다.')
-      if(path==='/api/onsite/check'&&req.method==='POST')return reply(res,await ai.check(await jsonBody(req)))
+      if(path==='/api/onsite/check'&&req.method==='POST'){
+        const body=await jsonBody(req)
+        admin()
+        return reply(res,await models.check(body,true))
+      }
       if(path==='/api/reviews/query'&&req.method==='POST'){
         const {refs}=await jsonBody(req,80*1024)
         if(!Array.isArray(refs)||refs.length>1000)throw new ValidationError(422,'REFS','한 번에 1,000건까지 조회하세요.')

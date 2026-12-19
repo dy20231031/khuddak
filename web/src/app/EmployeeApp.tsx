@@ -31,6 +31,10 @@ export function EmployeeApp({user,settings}:{user:Employee;settings:Settings}){
   const [query,search]=useState('')
   const [people,setPeople]=useState<Employee[]>([])
   const [accounts,setAccounts]=useState<Account[]>([])
+  const [live,setLive]=useState(settings.organization==='erp')
+  const [projectQuery,setProjectQuery]=useState('')
+  const [searching,setSearching]=useState(false)
+  const [projectMessage,setProjectMessage]=useState('')
   const [projects,setProjects]=useState<Project[]>([])
   const [external,setExternal]=useState('')
   const [personQuery,findPeople]=useState('')
@@ -82,11 +86,33 @@ export function EmployeeApp({user,settings}:{user:Employee;settings:Settings}){
   },[month,stage,refresh])
   useEffect(()=>{
     let active=true
-    Promise.all([api<{items:Employee[]}>('/lookups/employees'),api<{items:Account[]}>('/lookups/accounts'),api<{items:Project[]}>('/lookups/projects')])
-      .then(([p,a,r])=>{if(active){setPeople(p.items);setAccounts(a.items);setProjects(r.items.filter(v=>v.active))}})
+    Promise.all([api<{items:Employee[]}>('/lookups/employees'),api<{items:Account[]}>('/lookups/accounts'),api<{items:Project[];source?:string}>('/lookups/projects')])
+      .then(([p,a,r])=>{if(active){setLive(r.source==='erp');setPeople(p.items);setAccounts(a.items)
+        setProjects(r.items.filter(v=>v.active));setProjectQuery('');setProjectMessage('')}})
       .catch(()=>{if(active)setError('선택 목록을 가져오지 못했습니다. 다시 조회해 주세요.')})
-    return ()=>{active=false;controller.current?.abort()}
-  },[refresh])
+    return ()=>{active=false}
+  },[refresh,stage==='usage'])
+  useEffect(()=>()=>controller.current?.abort(),[])
+  useEffect(()=>{
+    if(!live||stage!=='usage')return
+    setPeople([])
+    if(!personQuery.trim())return
+    let active=true
+    const timer=window.setTimeout(()=>{
+      api<{items:Employee[]}>('/lookups/employees/search',post({query:personQuery})).then(r=>{if(active)setPeople(r.items)})
+        .catch(e=>{if(active)setError(reason(e))})
+    },250)
+    return ()=>{active=false;window.clearTimeout(timer)}
+  },[personQuery,live,stage])
+  async function searchProjects(){
+    if(searching)return
+    setSearching(true);setProjectMessage('')
+    try{
+      const r=await api<{items:Project[]}>('/lookups/projects/search',post({query:projectQuery.trim()}))
+      setProjects(r.items)
+      setProjectMessage(r.items.length?'검색 결과 '+r.items.length+'건입니다. 아래에서 선택하세요.':'검색 결과가 없습니다. 다른 이름이나 번호를 입력하세요.')
+    }catch(e){setProjects([]);setProjectMessage(reason(e))}finally{setSearching(false)}
+  }
   function go(to:Stage){
     setStage(to);setError('');inform('');setRemove(false)
     document.querySelector('.workspace')?.scrollTo({top:0})
@@ -297,15 +323,30 @@ export function EmployeeApp({user,settings}:{user:Employee;settings:Settings}){
           <fieldset className="block form-section" disabled={approved||working||reading}>
           <div className="field-grid">
             <label>계정과목<select aria-label="계정과목" value={draft.purposeAccount??''} onChange={e=>patch({purposeAccount:e.target.value||null,purposeSubAccount:null})}>
-              <option value="">계정과목 선택</option>{accounts.map(a=><option key={a.account} value={a.account}>{a.name}</option>)}</select></label>
+              <option value="">계정과목 선택</option>
+              {draft.purposeAccount&&!selectedAccount&&<option disabled value={draft.purposeAccount}>{draft.purposeAccount} (기존 계정 확인 필요)</option>}
+              {accounts.map(a=><option key={a.account} value={a.account}>{a.name}</option>)}</select></label>
             <label>계정세목<select aria-label="계정세목" disabled={!selectedAccount} value={draft.purposeSubAccount??''} onChange={e=>patch({purposeSubAccount:e.target.value||null})}>
-              <option value="">세목 선택</option>{selectedAccount?.subAccounts.map(s=><option key={s.subAccount} value={s.subAccount}>{s.name}</option>)}</select></label>
+              <option value="">세목 선택</option>
+              {draft.purposeSubAccount&&!selectedAccount?.subAccounts.some(s=>s.subAccount===draft.purposeSubAccount)&&
+               <option disabled value={draft.purposeSubAccount}>{draft.purposeSubAccount} (기존 세목 확인 필요)</option>}
+              {selectedAccount?.subAccounts.map(s=><option key={s.subAccount} value={s.subAccount}>{s.name}</option>)}</select></label>
           </div>
+          {live&&!approved&&<>
+            <div className="inline"><label>프로젝트 검색<input type="search" value={projectQuery} onChange={e=>setProjectQuery(e.target.value)}
+              onKeyDown={e=>{if(e.key==='Enter'&&!e.nativeEvent.isComposing&&projectQuery.trim().length>=2){e.preventDefault();void searchProjects()}}}
+              disabled={searching} placeholder="번호 또는 이름 2~50자" maxLength={50}/></label>
+              <button type="button" className="btn" disabled={searching||projectQuery.trim().length<2} onClick={searchProjects}>{searching?'조회 중':'검색'}</button>
+            </div>
+            {projectMessage&&<small role="status">{projectMessage}</small>}
+          </>}
           <label>프로젝트<select aria-label="프로젝트" value={draft.projectId??''} onChange={e=>patch({projectId:e.target.value||null})}>
-              <option value="">프로젝트 선택</option>{projects.map(p=><option key={p.id} value={p.id}>{p.name}</option>)}</select></label>
-          <small>{settings.workbookAccounts?'계정표 '+settings.workbookAccounts+'과목 · ':''}사원과 프로젝트는 합성 목록입니다.</small>
+              <option value="">프로젝트 선택</option>
+              {draft.projectId&&!projects.some(p=>p.id===draft.projectId)&&<option value={draft.projectId}>{draft.projectId} (기존 선택)</option>}
+              {projects.map(p=><option key={p.id} value={p.id}>{live?p.id+' / '+p.name:p.name}</option>)}</select></label>
+          <small>{live?'ERP 계정, 프로젝트와 동반 사원을 조회합니다. 선택한 동반자 정보는 영수증에 저장됩니다.':(settings.workbookAccounts?'계정표 '+settings.workbookAccounts+'과목 / ':'')+'사원과 프로젝트는 합성 목록입니다.'}</small>
           <div className="section-title"><h3>동반 인원</h3><Flag value={'본인 제외 '+draft.companions.length+'명'}/></div>
-          <label>내부 사원 검색<input type="search" value={personQuery} placeholder="이름, 사번 또는 부서" onChange={e=>findPeople(e.target.value)}/></label>
+          <label>내부 사원 검색<input type="search" value={personQuery} maxLength={60} placeholder={live?'이름 또는 부서':'이름, 사번 또는 부서'} onChange={e=>findPeople(e.target.value)}/></label>
           {personQuery&&<div className="suggestions">{available.length?available.map(p=><button key={p.employeeNo} className="link" onClick={()=>{
             patch({companions:[...draft.companions,{type:'internal',employeeNo:p.employeeNo,name:p.name}]});findPeople('')
           }}>{p.name} · {p.department}<Icon name="plus"/></button>):<small>추가할 사원이 없습니다.</small>}</div>}
