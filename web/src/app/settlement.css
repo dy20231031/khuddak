@@ -1,0 +1,8 @@
+.settlement-error,.review-partial,.duplicate-compare{display:grid;gap:6px;min-width:0;padding:14px 16px;border-radius:12px;line-height:1.55;font-size:14px;overflow-wrap:anywhere;word-break:keep-all}
+.settlement-error{background:#fff0f0;border:1px solid #efb4b6;color:#a11925}
+.amount-error,.amount-error dd,.amount-error dt,.amount-error input,.queue-item .amount-error{color:#ad1724!important;font-weight:700}
+.amount-error .unit-input,.amount-error .unit-input input{border-color:#be2331!important;background:#fff6f6}
+.review-partial,.duplicate-compare{color:#724600;background:#fff6df;border:1px solid #edcf93}
+.duplicate-compare .link,.settlement-error .link{width:fit-content;text-align:left}
+.settlement-error p,.review-partial p{margin:0}
+.duplicate-compare strong{font-variant-numeric:tabular-nums}

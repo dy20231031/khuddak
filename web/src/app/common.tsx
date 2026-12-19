@@ -1,6 +1,8 @@
 import {useEffect,useState,type ReactNode} from 'react'
 import {type Evidence,won as validWon} from '../core/review'
 import {checked,reason,won} from './api'
+import {checkAmounts} from '../../../integration/settlement.ts'
+import './settlement.css'
 
 const glyphs={
   receipt:'M5 3h14v18l-3.5-2-3.5 2-3.5-2L5 21ZM9 8h6M9 12h4',
@@ -48,13 +50,12 @@ export function costs(r:Evidence){
   return r.total!==null&&r.vat!==null&&r.vat<=r.total?r.total-r.vat:null
 }
 export function unbalanced(r:Evidence) {
-  const {total,vat,taxableSupply,exempt}=r
-  return total!==null && ((vat??0)+(taxableSupply??0)+(exempt??0)>total ||
-    vat!==null&&exempt!==null&&taxableSupply!==null&&taxableSupply+vat+exempt!==total)
+  return checkAmounts(r).conflict
 }
 export const amounts={total:'총 결제금액',taxableSupply:'과세 공급가액',exempt:'면세 금액',vat:'부가세'}
 export function InfoFields({value,change,admin=false}:{value:Evidence&{merchantName:string|null;city?:string|null};
   change:(patch:Partial<Evidence & {merchantName:string;city:string|null}>)=>void;admin?:boolean}){
+  const check=checkAmounts(value)
   return <>
     <div className="field-grid">
       <label>거래처<input autoComplete="off" value={value.merchantName??''} maxLength={200} onChange={e=>change({merchantName:e.target.value})} placeholder="가맹점명"/></label>
@@ -66,14 +67,16 @@ export function InfoFields({value,change,admin=false}:{value:Evidence&{merchantN
     <div className="field-grid money">
       {Object.entries(amounts).map(([name,label])=>{
         const key=name as keyof typeof amounts
-        return <label key={key}>{label}<div className="unit-input"><input inputMode="numeric" aria-label={label} maxLength={14} placeholder="미확인" value={value[key]??''} onChange={e=>{
+        const bad=check.conflict&&value[key]!=null||(!admin&&value[key]==null&&(key==='vat'||key==='total'))
+        return <label key={key} className={bad?'amount-error':undefined}>{label}<div className="unit-input"><input inputMode="numeric" aria-invalid={bad} aria-label={label} maxLength={14} placeholder="미확인" value={value[key]??''} onChange={e=>{
           const s=e.target.value.replace(/[\s,원]/g,'')
           if(!s||/^\d+$/.test(s)&&validWon(Number(s))!==null)change({[key]:s===''?null:Number(s)})
         }}/><span>원</span></div></label>
       })}
     </div>
     <div className="expense"><span>비용처리 금액 <small>총액 − 부가세</small></span><b>{won(costs(value))}</b></div>
-    <Alert>{unbalanced(value)?'세부 금액과 총액이 다릅니다. 영수증에서 과세·면세·부가세를 다시 확인하세요.':null}</Alert>
+    {check.error&&<p className="settlement-error" role="alert">{check.error} · 영수증에서 과세·면세·부가세를 다시 확인하세요.</p>}
+    {!admin&&check.issues.filter(x=>x!==check.error).map(x=><p className="settlement-error" key={x}>{x} · 원본이 0원이면 0을 입력하세요.</p>)}
   </>
 }
 export function Month({month,set}:{month:string;set:(m:string)=>void}){
