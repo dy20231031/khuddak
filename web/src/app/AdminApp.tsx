@@ -1,9 +1,10 @@
 import {useEffect,useMemo,useRef,useState} from 'react'
 import {reconcile,type Finding,type Line,type Scan,type Status} from '../core/ledger'
 import {api,checked,monthNow,post,readERP,reason,recognize,voucherOf,won,type Decision,type Receipt,type Settings,type Summary} from './api'
-import {Alert,amounts,Exports,Flag,Icon,InfoFields,Month,ZoomPhoto} from './common'
+import {Alert,amounts,Exports,Flag,Icon,InfoFields,Month} from './common'
 import {compareRows,demo,evidence,fingerprint} from './compare'
 import {Inbox} from './Inbox'
+import {OriginalViewer} from './OriginalViewer'
 
 const states:Status[]=['불일치','확인 필요','일치']
 const empty:Scan={merchantName:null,businessNo:null,paidOn:null,approvalNo:null,total:null,taxableSupply:null,exempt:null,vat:null,source:'직접 입력',location:'직접 입력'}
@@ -196,7 +197,7 @@ export function AdminApp({settings}:{settings:Settings}){
           added++
           const source=registered?'사원 등록 사진 · 로컬 OCR':r.source
           const voucherNo=group||voucherOf(file.name)||(vouchers.length===1?vouchers[0]:null)
-          setScans(prev=>[...prev,{...r,source,voucherNo,employee:registered?{...evidence({...registered,location:''}),merchantName:registered.merchantName}:undefined}])
+          setScans(prev=>[...prev,{...r,source,voucherNo,originalFile:file,employee:registered?{...evidence({...registered,location:''}),merchantName:registered.merchantName}:undefined}])
         })
       }catch(e){if(!stop.signal.aborted)errors.push(file.name+' · '+reason(e))}
     }
@@ -336,10 +337,13 @@ export function AdminApp({settings}:{settings:Settings}){
               </div>
               {source&&<>
                 <div className="actions"><small>사업자 {source.businessNo||'미확인'} · {source.city||'지역 미확인'} · 면세 {won(source.exempt)}</small>
+                  {source.originalFile&&<OriginalViewer key={[source.file,source.position,source.fingerprint].join('-')}
+                    file={source.originalFile} position={source.position} title={source.file+' · '+source.location}
+                    comparison={compareRows(f)} voucher={f.row?.voucherNo??undefined}/>}
                   {!editing&&<button className="link" disabled={loading||busy} onClick={()=>edit(source)}>판독값 보완</button>}</div>
                 {!!Object.keys(source.snippets??{}).length&&<div className="proof">{Object.entries(amounts).map(([k,label])=>{
                   const url=source.snippets?.[k as keyof typeof amounts]
-                  return url?<figure key={k}><figcaption>{label}</figcaption><ZoomPhoto alt={label+' 원본 부분'} src={url}/></figure>:null
+                  return url?<figure key={k}><figcaption>{label}</figcaption><OriginalViewer title={label} thumbnail={label+' 원본 부분'} src={url}/></figure>:null
                 })}</div>}
                 {source.employee&&<small>사원 입력 · {source.employee.merchantName} · 총액 {won(source.employee.total)} · 부가세 {won(source.employee.vat)}</small>}
                 {source.original&&<details><summary>보완 전 판독값</summary><p>{source.original.merchantName} · {source.original.paidOn} · 총액 {won(source.original.total)} · 과세 {won(source.original.taxableSupply)} · 부가세 {won(source.original.vat)}</p></details>}

@@ -80,14 +80,14 @@ def analyze(content, fmt, read):
     from fields import extract, recover_labels
     from layout import regions
     count = 0
-    for pic in pictures(content, fmt):
+    for position, pic in enumerate(pictures(content, fmt), 1):
         emit('progress', location=pic.location, count=count)
         for image, words, suffix in regions(pic.image, read, pic.multi):
             if count >= MAX_ITEMS:
                 raise DocumentError('영수증이 180건을 넘습니다. 원본을 나누어 실행해 주세요.')
             values, evidence = extract(recover_labels(image, words, getattr(read, 'line', None)))
             digest = hashlib.sha256(image.tobytes())
-            values.update(location=pic.location + suffix, fingerprint=digest.hexdigest(),
+            values.update(location=pic.location + suffix, position=position, fingerprint=digest.hexdigest(),
                           snippets=crops(image, evidence), source='로컬 OCR')
             count += 1
             yield values

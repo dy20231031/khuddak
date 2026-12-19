@@ -2,9 +2,10 @@ import {existsSync,mkdirSync,readFileSync} from 'node:fs'
 import {join,resolve} from 'node:path'
 import {createApp} from '../server/src/app.ts'
 import {createSyntheticLookup,type LookupCatalog} from '../server/src/lookup.ts'
-import {ValidationError} from '../server/src/domain.ts'
+import {normalizeEmployeeNo,ValidationError} from '../server/src/domain.ts'
 import {accessCodes,jsonBody,reply,sessions,type Codes} from './session.ts'
 import {visionEndpoint} from './vision.ts'
+import {previewDocument} from './preview.ts'
 import {provider} from './provider.ts'
 import {confirmations} from './confirmation.ts'
 import {decideReceipt} from './workflow.ts'
@@ -52,6 +53,14 @@ export function createService(options:{dataDir:string;lookup?:LookupCatalog;code
     if(path==='/api/settings'&&req.method==='GET')
       return reply(res,{provider:ai.describe(),workbookAccounts:options.workbookAccounts??0,organization:lookup.source,
         profile:env.KHUDDAK_PROFILE??'local'})
+    const history=/^\/api\/receipts\/([^/]+)\/workflow$/.exec(path)
+    if(history){
+      if(req.method!=='GET')throw new ValidationError(405,'METHOD','검수 이력은 조회만 할 수 있습니다.')
+      const record=store.getReceipt(history[1])
+      if(!record||(user.role==='employee'&&record.employeeNormalized!==normalizeEmployeeNo(user.employeeNo)))
+        throw new ValidationError(404,'NOT_FOUND','영수증을 찾을 수 없습니다.')
+      return reply(res,{items:store.listReceiptWorkflow(record.id)})
+    }
     const decision=/^\/api\/receipts\/([^/]+)\/decision$/.exec(path)
     if(decision){
       if(user.role!=='admin')throw new ValidationError(403,'ADMIN','관리자 권한이 필요합니다.')
@@ -60,6 +69,12 @@ export function createService(options:{dataDir:string;lookup?:LookupCatalog;code
       // Revalidate the session after receiving a potentially delayed request body.
       if(auth.scope(req).role!=='admin')throw new ValidationError(403,'ADMIN','관리자 권한이 필요합니다.')
       return reply(res,{receipt:decideReceipt(store,decision[1],body)})
+    }
+    if(path==='/api/preview'){
+      if(user.role!=='admin')throw new ValidationError(403,'ADMIN','관리자 권한이 필요합니다.')
+      const position=url.searchParams.get('position')??''
+      await previewDocument(req,res,url.searchParams.get('format')??'',/^[1-9][0-9]{0,2}$/.test(position)?Number(position):0,env)
+      return true
     }
     if(path==='/api/vision'&&req.method==='POST'){
       const fmt=url.searchParams.get('format')??''

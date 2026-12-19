@@ -14,7 +14,7 @@ const dir=mkdtempSync(join(tmpdir(),'khuddak-resilience-'))
 const codes={admin:randomUUID(),employees:{'1001':randomUUID()}}
 const errors=[]
 let sent=0,browser,host
-const service=createService({dataDir:dir,codes,
+const service=createService({dataDir:dir,codes,assets:process.env.KHUDDAK_TEST_ASSETS,
   env:{KHUDDAK_LLM_PROVIDER:'off',KHUDDAK_FINAL_EVALUATION:'0'},
   send:async()=>{sent++;throw new Error('Provider calls are forbidden in this rehearsal')}
 })
@@ -149,7 +149,7 @@ async function employee(){
   assert.ok(await confirm.isChecked())
   assert.deepEqual(await photo(p,'영수증 원본'),original)
   await click(p,'금액 확인')
-  await retained()
+  await retained('합성 사진 · 로컬 OCR 판독')
   await click(p,'사용 정보 입력')
   assert.equal(writes.length,1)
   assert.equal(writes[0].status,201)
