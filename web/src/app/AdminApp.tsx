@@ -1,6 +1,7 @@
 import {useEffect,useMemo,useRef,useState} from 'react'
 import {reconcile,type Finding,type Line,type Scan,type Status} from '../core/ledger'
-import {api,checked,monthNow,post,readERP,reason,recognize,voucherOf,won,type Decision,type Receipt,type Settings} from './api'
+import {api,monthNow,post,readERP,reason,won,type Decision,type Receipt,type Settings} from './api'
+import {acceptedFiles,BatchRecovery,readBatch,upload,type Upload} from './BatchRecovery'
 import {Alert,amounts,Flag,Icon,InfoFields,Month} from './common'
 import {Monthly} from './Monthly'
 import {compareRows,demo,evidence,fingerprint} from './compare'
@@ -11,7 +12,6 @@ import {EnswerDock} from './EnswerDock'
 const states:Status[]=['불일치','확인 필요','일치']
 const empty:Scan={merchantName:null,businessNo:null,paidOn:null,approvalNo:null,total:null,taxableSupply:null,exempt:null,vat:null,source:'직접 입력',location:'직접 입력'}
 type Filter=Status|'전체'|'검토 완료'|'미검토'
-type Upload={file:File;registered?:Receipt}
 function identityText(s:Finding){
   return s.scan?.merchantName||s.row?.merchantName||'거래처 미확인'
 }
@@ -69,6 +69,7 @@ export function AdminApp({settings,locked=false}:{settings:Settings;locked?:bool
   const [tab,view]=useState<'compare'|'summary'|'inbox'>('compare')
   const [month,setMonth]=useState(monthNow)
   const [scans,setScans]=useState<Scan[]>([])
+  const [jobs,setJobs]=useState<Upload[]>([])
   const [lines,setLines]=useState<Line[]>([])
   const [ledgerName,labelLedger]=useState('')
   const [coverage,cover]=useState(false)
@@ -113,8 +114,12 @@ export function AdminApp({settings,locked=false}:{settings:Settings;locked?:bool
     return {source:demoMode?mode:scans.some(s=>s.corrected||s.source==='직접 입력')?'직접 입력·보완 포함':mode,
       counts:{total,matched,mismatch,needsReview:total-matched-mismatch,confirmed,unreviewed:total-confirmed}}
   },[settings.enswer,loading,busy,editing,lines,scans,findings,refs,decisions,demoMode,mode])
-  const isActive=!!(scans.length||lines.length)
+  const isActive=!!(scans.length||lines.length||jobs.length)
+  const fileCount=demoMode?new Set(scans.map(s=>s.file)).size:jobs.length
+  const partialCount=jobs.filter(j=>j.state==='partial').length
+  const recoveryDisabled=loading||busy||!!editing||locked
   useEffect(()=>()=>cancel.current?.abort(),[])
+  useEffect(()=>{if(locked)cancel.current?.abort()},[locked])
   useEffect(()=>{
     let active=true
     identify([])
@@ -135,7 +140,7 @@ export function AdminApp({settings,locked=false}:{settings:Settings;locked?:bool
   }
   function clear(){
     if(isActive&&!confirm('현재 대조 목록을 닫을까요? 저장한 검토 기록은 유지됩니다.'))return
-    resetFocus();setScans([]);setLines([]);markDemo(false);labelLedger('');cover(false);setGroup('');time(0);expand(true);report('')
+    resetFocus();setScans([]);setJobs([]);setLines([]);markDemo(false);labelLedger('');cover(false);setGroup('');time(0);expand(true);report('')
   }
   function example(){
     const data=demo()
@@ -143,7 +148,7 @@ export function AdminApp({settings,locked=false}:{settings:Settings;locked?:bool
     labelLedger('합성 전표.xlsx');cover(false);expand(false);time(0)
   }
   async function ledger(file?:File){
-    if(!file||loading)return
+    if(!file||recoveryDisabled||cancel.current)return
     load(true);fail('');report('전표를 확인하고 있습니다.')
     try{
       const result=await readERP(file)
@@ -153,57 +158,47 @@ export function AdminApp({settings,locked=false}:{settings:Settings;locked?:bool
       if(scans.length)expand(false)
     }catch(e){fail(reason(e))}finally{load(false);report('')}
   }
-  async function run(files:Upload[],controller?:AbortController){
-    if(!files.length)return
-    const stop=controller??new AbortController()
-    cancel.current=stop
-    const started=performance.now()
-    const errors:string[]=[]
-    const taken=new Set(scans.map(s=>[s.file,s.location,s.fingerprint].join('|')))
-    resetFocus();load(true);cover(false)
-    let added=0
-    for(let index=0;index<files.length;index++){
-      if(stop.signal.aborted)break
-      const {file,registered}=files[index]
-      const label=(index+1)+' / '+files.length+' · '+file.name
-      report(label)
-      try{
-        await recognize(file,stop.signal,location=>report(label+' · '+location),r=>{
-          const key=[r.file,r.location,r.fingerprint].join('|')
-          if(taken.has(key))return
-          taken.add(key)
-          added++
-          const source=registered?'사원 등록 사진 · 로컬 OCR':r.source
-          const voucherNo=group||voucherOf(file.name)||(vouchers.length===1?vouchers[0]:null)
-          setScans(prev=>[...prev,{...r,source,voucherNo,originalFile:file,employee:registered?{...evidence({...registered,location:''}),merchantName:registered.merchantName}:undefined}])
-        })
-      }catch(e){if(!stop.signal.aborted)errors.push(file.name+' · '+reason(e))}
-    }
-    if(stop.signal.aborted)errors.push('인식을 중단했습니다. 완료된 항목은 유지했습니다.')
-    if(!added&&!errors.length)errors.push('같은 위치의 동일한 사진이 이미 있습니다.')
-    if(errors.length)fail(errors.join(' / '))
-    time(Math.round((performance.now()-started)/100)/10)
-    report('');load(false)
-    if(added&&lines.length)expand(false)
-  }
-
-  async function registered(){
+  async function run(files?:Upload[]){
+    if(recoveryDisabled||cancel.current||files?.length===0)return
     const stop=new AbortController()
     cancel.current=stop
-    load(true);report('등록 사진을 불러오고 있습니다.');fail('')
+    const started=performance.now()
+    resetFocus();load(true);cover(false)
+    const notices:string[]=[]
     try{
-      const {items}=await api<{items:Receipt[]}>('/receipts?month='+month,{signal:stop.signal})
-      const photos=items.filter(r=>r.image)
-      if(!photos.length)throw new Error('해당 월에 사진을 첨부한 영수증이 없습니다.')
-      const files:Upload[]=[]
-      for(const r of photos.slice(0,60)){
-        const blob=await (await checked('/receipts/'+r.id+'/image',{signal:stop.signal})).blob()
-        const name='등록-'+r.id.slice(0,8)+'.'+(blob.type.split('/')[1]||'png')
-        files.push({file:new File([blob],name,{type:blob.type}),registered:r})
+      if(!files){
+        report('등록 사진을 불러오고 있습니다.')
+        const {items}=await api<{items:Receipt[]}>('/receipts?month='+month,{signal:stop.signal})
+        const photos=items.filter(r=>r.image)
+        if(!photos.length)throw new Error('해당 월에 사진을 첨부한 영수증이 없습니다.')
+        if(photos.length>60)notices.push('한 번에 최근 60건까지 읽습니다. 원본 파일로 추가할 수 있습니다.')
+        files=photos.slice(0,60).map(r=>upload(r,group,vouchers))
       }
-      await run(files,stop)
-      if(photos.length>60)fail('한 번에 최근 60건까지 읽습니다. 원본 파일로 추가할 수 있습니다.')
-    }catch(e){fail(reason(e))}finally{load(false);report('')}
+      const key=(s:Scan)=>JSON.stringify([s.file,s.location,s.fingerprint])
+      const taken=new Set(scans.map(key))
+      const {added,duplicates}=await readBatch(jobs,files,stop.signal,setJobs,report,scan=>{
+        const id=key(scan)
+        if(taken.has(id))return false
+        taken.add(id)
+        setScans(prev=>[...prev,scan])
+        return true
+      })
+      if(duplicates)notices.push('이미 추가한 원본 '+duplicates+'개는 건너뛰었습니다.')
+      if(added&&lines.length)expand(false)
+    }catch(e){if(!stop.signal.aborted)notices.push(reason(e))}
+    finally{
+      if(stop.signal.aborted)notices.push('인식을 중단했습니다. 완료된 항목은 유지했습니다.')
+      if(notices.length)fail(notices.join(' '))
+      cancel.current=null
+      time(Math.round((performance.now()-started)/100)/10)
+      load(false);report('')
+    }
+  }
+  function addFiles(files:FileList|null){
+    void run(Array.from(files??[],file=>upload(file,group,vouchers)))
+  }
+  function dismiss(job:Upload){
+    setJobs(prev=>job.seen.length?prev.map(j=>j.id===job.id?{...j,state:'partial'}:j):prev.filter(j=>j.id!==job.id))
   }
   async function confirmFinding(){
     if(!ref||busy||!current)return
@@ -260,26 +255,29 @@ export function AdminApp({settings,locked=false}:{settings:Settings;locked?:bool
         {expanded&&!demoMode&&<>
           <div className="upload-grid">
             <input hidden type="file" aria-label="ERP 엑셀 선택" accept=".xlsx" ref={first} onChange={e=>{void ledger(e.target.files?.[0]);e.target.value=''}}/>
-            <input hidden type="file" multiple aria-label="원본 문서 선택" accept=".pdf,.pptx,.xlsx,.png,.jpg,.jpeg,.webp" ref={second}
-              onChange={e=>{void run(Array.from(e.target.files??[]).map(file=>({file})));e.target.value=''}}/>
-            <button className="drop" disabled={loading||busy} onClick={()=>first.current?.click()}
+            <input hidden type="file" multiple aria-label="원본 문서 선택" accept={acceptedFiles} ref={second}
+              onChange={e=>{addFiles(e.target.files);e.target.value=''}}/>
+            <button className="drop" disabled={recoveryDisabled} onClick={()=>first.current?.click()}
               onDragOver={e=>e.preventDefault()} onDrop={e=>{e.preventDefault();if(!loading)void ledger(e.dataTransfer.files[0])}}>
               <Icon name="file" size={30}/><span><b>{ledgerName||'1. ERP 전표 선택'}</b><small>{lines.length?lines.length+'행 · '+vouchers.length+'개 전표':'XLSX · 수정 전 원장'}</small></span><Icon name="upload"/></button>
-            <button className="drop" disabled={loading||busy} onClick={()=>second.current?.click()}
-              onDragOver={e=>e.preventDefault()} onDrop={e=>{e.preventDefault();if(!loading)void run(Array.from(e.dataTransfer.files).map(file=>({file})))}}>
+            <button className="drop" disabled={recoveryDisabled} onClick={()=>second.current?.click()}
+              onDragOver={e=>e.preventDefault()} onDrop={e=>{e.preventDefault();addFiles(e.dataTransfer.files)}}>
               <Icon name="scan" size={30}/><span><b>2. 영수증 원본 일괄 선택</b><small>PDF, PPTX, XLSX, 사진 · 파일당 40MB</small></span><Icon name="upload"/></button>
           </div>
           <div className="actions">
             <label className="month"><span>대상 전표</span><select value={group} disabled={loading} onChange={e=>setGroup(e.target.value)}>
               <option value="">파일명 대괄호로 연결</option>{vouchers.map(v=><option key={v}>{v}</option>)}</select></label>
             <Month month={month} set={setMonth}/>
-            <button className="btn" disabled={loading||busy} onClick={registered}>등록 사진 가져오기</button>
+            <button className="btn" disabled={recoveryDisabled} onClick={()=>void run()}>등록 사진 가져오기</button>
             <button className="link" disabled={loading||busy} onClick={addManual}><Icon name="plus"/>직접 입력</button>
           </div>
         </>}
-        {isActive&&<div className="actions"><small>{ledgerName||'ERP 미선택'} · {lines.length}행 · 영수증 후보 {scans.length}건 {elapsed>0&&' · 직전 분석 '+elapsed+'초'}</small>
+        {isActive&&<div className="actions"><small>{ledgerName||'ERP 미선택'} · {lines.length}행 · 원본 파일 {fileCount}개 · 영수증 후보 {scans.length}건
+          {partialCount>0&&' · 일부만 반영한 원본 '+partialCount+'개'}{elapsed>0&&' · 직전 분석 '+elapsed+'초'}</small>
           {!demoMode&&<label className="check"><input type="checkbox" disabled={loading||busy} checked={coverage} onChange={e=>{cover(e.target.checked);resetFocus()}}/>대상 전표의 증빙을 모두 올림</label>}</div>}
-        {loading&&<div className="actions"><span role="status" className="progress">{progress}</span><button className="btn" onClick={()=>cancel.current?.abort()}>중단</button></div>}
+        {loading&&<div className="actions"><span role="status" className="progress">{progress}</span>
+          {cancel.current&&<button className="btn" onClick={()=>cancel.current?.abort()}>중단</button>}</div>}
+        <BatchRecovery jobs={jobs} disabled={recoveryDisabled} run={run} dismiss={dismiss}/>
       </section>
       <Alert>{error}</Alert>
       {!isActive&&!loading?<div className="empty panel"><Icon name="list" size={40}/><b>전표와 증빙을 올리면 대조 결과가 표시됩니다.</b>
