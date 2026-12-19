@@ -231,6 +231,49 @@ def locate_city(text):
     return m[1] if m and not re.search('일시|결제시|승인시|주문시|안내시|사용시|표시|구매시', m[1]) else None
 
 
+def valid_registration_digits(value):
+    """Check the printed check digit; never repair or complete the number."""
+    if not re.fullmatch(r'[1-9][0-9]{9}', value) or len(set(value)) == 1:
+        return False
+    weights = (1, 3, 7, 1, 3, 7, 1, 3, 5, 1)
+    total = sum(int(n) * w for n, w in zip(value, weights)) + int(value[8]) * 5 // 10
+    return total % 10 == 0
+
+
+def header_registration(rows, approval):
+    """A bare number needs a distinct seller/address block in the upper right."""
+    if len(rows) < 6:
+        return None
+    candidates = [(i, w) for i, row in enumerate(rows[:8]) for w in row
+                  if re.fullmatch(r'\d{10}', w.text.strip())]
+    if len(candidates) != 1:
+        return None
+    index, word = candidates[0]
+    digits = word.text.strip()
+    if (not index or word.score < .97 or approval == digits or not valid_registration_digits(digits)):
+        return None
+    words = [w for row in rows for w in row]
+    left, right = min(w.left for w in words), max(w.right for w in words)
+    top, bottom = min(w.top for w in words), max(w.bottom for w in words)
+    if word.x < (left + right) / 2 or word.y > top + .27 * (bottom - top):
+        return None
+    prior = [row_text(r) for r in rows[max(0, index - 3):index]]
+    context = compact(' '.join([*prior, row_text(rows[index])]))
+    if CARD.search(context) or OTHER_NUMBER.search(context) or re.search('번호|결제|거래일|적립|회원|주문', context):
+        return None
+    if not any(MERCHANT.match(t) or re.search(r'\(주\)|㈜|주식회사|유한회사|(?:마트|지점|편의점|식당|주유소|약국)$', t)
+               for t in prior):
+        return None
+    for following in rows[index+1:index+3]:
+        address = row_text(following)
+        if not re.search(r'[가-힣]{1,8}(?:시|구|군|동|읍|면|대로|로|길)(?=[\s\d])', address):
+            continue
+        if not re.search(r'\d', address) or OTHER_NUMBER.search(compact(address)) or parse_date(address):
+            continue
+        return f'{digits[:3]}-{digits[3:5]}-{digits[5:]}'
+    return None
+
+
 def recover_merchant(image, rows, read_line):
     """Read a missing left column only above a printed business registration."""
     for i in range(1, min(8, len(rows))):
@@ -419,6 +462,8 @@ def extract(words):
             break
     if len(identities) == 1:
         values['businessNo'] = next(iter(identities))
+    elif not identities:
+        values['businessNo'] = header_registration(result_rows, values['approvalNo'])
     if dates:
         values['paidOn'] = sorted(dates, key=lambda hit: not hit[0])[0][1]
     evidence = {}
