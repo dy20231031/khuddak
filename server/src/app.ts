@@ -1,6 +1,6 @@
 import { createServer } from 'node:http'
 import type { IncomingMessage, Server, ServerResponse } from 'node:http'
-import { randomUUID } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import { readFileSync, unlinkSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import {
@@ -223,6 +223,50 @@ function validateImage(file: MultipartFile): { mime: string; extension: string; 
   }
 }
 
+function parseIdempotencyKey(request: IncomingMessage): string | null {
+  const raw = request.headers['idempotency-key']
+  if (raw === undefined) return null
+  if (Array.isArray(raw)) {
+    throw new ValidationError(422, 'INVALID_IDEMPOTENCY_KEY', 'Idempotency-Key 헤더는 하나의 값이어야 합니다.')
+  }
+  const key = raw.trim()
+  if (key.length < 1 || key.length > 200) {
+    throw new ValidationError(422, 'INVALID_IDEMPOTENCY_KEY', 'Idempotency-Key는 앞뒤 공백을 제외하고 1~200자여야 합니다.')
+  }
+  return key
+}
+
+function canonicalJson(value: unknown): string {
+  if (Array.isArray(value)) {
+    return `[${value.map((item) => canonicalJson(item)).join(',')}]`
+  }
+  if (isRecord(value)) {
+    const entries = Object.keys(value)
+      .filter((key) => value[key] !== undefined)
+      .sort()
+      .map((key) => `${JSON.stringify(key)}:${canonicalJson(value[key])}`)
+    return `{${entries.join(',')}}`
+  }
+  if (typeof value === 'number' && !Number.isFinite(value)) return 'null'
+  return JSON.stringify(value) ?? 'null'
+}
+
+function receiptRequestHash(metadata: unknown, imageData: Buffer | null): string {
+  const metadataJson = canonicalJson(metadata)
+  const hash = createHash('sha256')
+  hash.update('khuddak-receipt-idempotency-v1\n')
+  hash.update(`metadata:${Buffer.byteLength(metadataJson, 'utf8')}\n`)
+  hash.update(metadataJson, 'utf8')
+  hash.update('\n')
+  if (imageData) {
+    hash.update(`image:${imageData.length}\n`)
+    hash.update(imageData)
+  } else {
+    hash.update('image:none\n')
+  }
+  return hash.digest('hex')
+}
+
 function summaryRows(summary: Summary): CellValue[][] {
   const header: CellValue[] = [
     '구분',
@@ -372,6 +416,7 @@ export function createApp(options: AppOptions) {
     }
 
     if (method === 'POST' && path === '/api/receipts') {
+      const idempotencyKey = parseIdempotencyKey(request)
       const contentType = String(request.headers['content-type'] ?? '').toLowerCase()
       let metadata: unknown
       let image: { mime: string; extension: string; originalName: string; data: Buffer } | null = null
@@ -395,33 +440,67 @@ export function createApp(options: AppOptions) {
       }
 
       const draft = validateReceiptInput(metadata, lookup)
+      const requestHash = idempotencyKey === null ? null : receiptRequestHash(metadata, image?.data ?? null)
       const id = randomUUID()
       let imageMeta: ImageMeta | null = null
       let imagePath: string | null = null
-      if (image) {
-        imageMeta = {
-          fileName: `${id}.${image.extension}`,
-          originalName: image.originalName,
-          mime: image.mime,
-          size: image.data.length,
+      let imageWritten = false
+      const removeNewImage = () => {
+        if (!imageWritten || imagePath === null) return
+        imageWritten = false
+        try {
+          unlinkSync(imagePath)
+        } catch {
+          // Preserve the original failure or response; a stale orphan is safer than deleting another file.
         }
-        imagePath = join(store.uploadsDir, imageMeta.fileName)
-        writeFileSync(imagePath, image.data, { flag: 'wx' })
       }
       try {
-        const receipt = store.createReceipt(id, draft, imageMeta)
-        sendJson(response, 201, { receipt })
-      } catch (error) {
-        if (imagePath) {
-          try {
-            unlinkSync(imagePath)
-          } catch {
-            // Preserve the original write failure; a stale orphan is safer than deleting another file.
+        if (image) {
+          imageMeta = {
+            fileName: `${id}.${image.extension}`,
+            originalName: image.originalName,
+            mime: image.mime,
+            size: image.data.length,
           }
+          imagePath = join(store.uploadsDir, imageMeta.fileName)
+          writeFileSync(imagePath, image.data, { flag: 'wx' })
+          imageWritten = true
         }
+        if (idempotencyKey === null) {
+          const receipt = store.createReceipt(id, draft, imageMeta)
+          sendJson(response, 201, { receipt })
+          return
+        }
+        const result = store.createReceiptIdempotent(idempotencyKey, requestHash!, id, draft, imageMeta)
+        if (result.kind === 'created') {
+          sendJson(response, 201, { receipt: result.receipt })
+          return
+        }
+        removeNewImage()
+        if (result.kind === 'replayed') {
+          sendJson(response, 200, { receipt: result.receipt })
+          return
+        }
+        if (result.kind === 'conflict') {
+          sendJson(response, 409, {
+            error: {
+              code: 'IDEMPOTENCY_KEY_CONFLICT',
+              message: '같은 Idempotency-Key로 다른 내용의 영수증을 등록할 수 없습니다.',
+            },
+          })
+          return
+        }
+        sendJson(response, 410, {
+          error: {
+            code: 'IDEMPOTENCY_KEY_GONE',
+            message: '이 Idempotency-Key로 등록한 영수증이 삭제되어 결과를 다시 제공할 수 없습니다.',
+          },
+        })
+        return
+      } catch (error) {
+        removeNewImage()
         throw error
       }
-      return
     }
 
     const imageMatch = path.match(/^\/api\/receipts\/([^/]+)\/image$/)
