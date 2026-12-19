@@ -97,25 +97,46 @@ export function transactions(rows:Line[], scans:Scan[]=[]):Transaction[] {
     })
     const used=new Set<Line>()
     const unresolved=new Set<Line>()
+    // 공급가액은 검증 대상이다. 비용 연결에는 원본 총액에서 세액을 뺀 값을 쓴다.
+    // 먼저 전체 후보를 계산해야 앞선 거래가 비용행을 선점해 가짜 유일 후보가 생기지 않는다.
+    const reserved=new Set<Line>()
+    const proposals=new Map<Line,Line[]>()
+    const claims=new Map<Line,number>()
+    for(const {tax,choices} of options) {
+      if(choices.length<2 || !tax.paymentDate || won(tax.debit)===null) continue
+      const sources=scans.filter(s=>s.voucherNo===tax.voucherNo && s.paidOn===tax.paymentDate &&
+        s.vat===tax.debit && (biz(s.businessNo)&&biz(tax.businessNoNormalized)
+          ? biz(s.businessNo)===biz(tax.businessNoNormalized)
+          : names(s.merchantName,tax.vendorName)===2))
+      if(!sources.length) continue
+      const source=sources[0]
+      const candidates=choices.map(c=>c.cost).sort((a,b)=>a.sourceRow-b.sourceRow)
+      const uniqueTax=taxes.filter(t=>vendorMatches(t,tax)&&t.paymentDate===tax.paymentDate&&t.debit===tax.debit).length===1
+      const match=uniqueTax && sources.length===1 && source.location?.trim() &&
+        (!source.warning||source.corrected) && won(source.total)!==null
+        ? uniqueCosts(candidates,source.total!-tax.debit!) : null
+      if(!match) {
+        for(const c of candidates) unresolved.add(c)
+        continue
+      }
+      proposals.set(tax,match)
+      for(const c of match) claims.set(c,(claims.get(c)??0)+1)
+    }
+    for(const [tax,match] of proposals) {
+      if(match.some(c=>claims.get(c)!==1)) {
+        for(const c of match) unresolved.add(c)
+        continue
+      }
+      reserved.add(tax)
+      for(const c of match) used.add(c)
+      result.push(transaction(match[0],tax,false,match))
+    }
     for(const {tax,choices} of options.sort((a,b)=>b.margin-a.margin)) {
+      if(reserved.has(tax)) continue
       const free=choices.filter(c=>!used.has(c.cost))
       const first=free[0]
       if(free.length>1 && taxes.filter(t=>vendorMatches(tax,t)).length===1) {
         const costs=free.map(c=>c.cost).sort((a,b)=>a.sourceRow-b.sourceRow)
-        const related=scans.filter(s=>s.voucherNo===tax.voucherNo && (
-          biz(s.businessNo)&&biz(tax.businessNoNormalized)
-            ? biz(s.businessNo)===biz(tax.businessNoNormalized)
-            : names(s.merchantName,tax.vendorName)===2
-        ))
-        const source=related.length===1 ? related[0] : undefined
-        const matched=source && (!source.warning||source.corrected) && source.paidOn && source.paidOn===tax.paymentDate &&
-          won(source.vat)!==null && source.vat===tax.debit && won(source.total)!==null
-          ? uniqueCosts(costs,source.total!-source.vat!) : null
-        if(matched) {
-          for(const cost of matched) used.add(cost)
-          result.push(transaction(matched[0],tax,false,matched))
-          continue
-        }
         for(const cost of costs) unresolved.add(cost)
       }
       if(!first||first.score===free[1]?.score || (free.length>1&&!first.amount&&!first.adjacent)) {
