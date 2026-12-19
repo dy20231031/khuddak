@@ -113,7 +113,7 @@ export function EmployeeApp({user,settings}:{user:Employee;settings:Settings}){
       setFile(next);setOrigin('');approve(false);key.current=crypto.randomUUID()
     }catch(e){setError(reason(e))}
   }
-  async function analyze(){
+  async function analyze(retry=false){
     if(!file||reading)return
     const request=new AbortController()
     controller.current=request
@@ -125,7 +125,15 @@ export function EmployeeApp({user,settings}:{user:Employee;settings:Settings}){
       if(request!==controller.current)return
       if(found.length!==1)throw new Error('한 장씩 선택하거나 직접 입력하세요.')
       const {businessNo,merchantName,paidOn,approvalNo,total,taxableSupply,exempt,vat,warning}=found[0]
-      patch({businessNo,merchantName:merchantName??'',paidOn,approvalNo,total,taxableSupply,exempt,vat})
+      const read={businessNo,merchantName:merchantName??'',paidOn,approvalNo,total,taxableSupply,exempt,vat}
+      // 재시도 때 사람이 입력한 0원·번호·날짜도 유지한다.
+      if(retry){
+        setDraft(prev=>({...prev,...Object.fromEntries(Object.entries(read).filter(([key])=>{
+          const current=prev[key as keyof Draft]
+          return current==null || current===''
+        }))}))
+        key.current=crypto.randomUUID();approve(false)
+      }else patch(read)
       setOrigin((file.name==='sample.png'?'합성 사진 · ':'')+'로컬 OCR 판독')
       go('amount')
       if(warning)setError(warning)
@@ -164,7 +172,7 @@ export function EmployeeApp({user,settings}:{user:Employee;settings:Settings}){
     finally{setWorking(false)}
   }
   async function save(){
-    if(locked.current)return
+    if(locked.current||reading)return
     if(validate()){go('amount');setError(validate());return}
     if(Boolean(draft.purposeAccount)!==Boolean(draft.purposeSubAccount)){setError('계정과목과 세목을 함께 선택하세요.');return}
     if(external.trim()){setError('외부 동반자를 추가하거나 입력을 지워 주세요.');return}
@@ -245,22 +253,24 @@ export function EmployeeApp({user,settings}:{user:Employee;settings:Settings}){
               <td><button className="link" onClick={()=>select(r.id)}>{r.workflow?.state==='approved'?'보기':r.workflow?.state==='returned'?'보완':'수정'}</button></td></tr>)}</tbody></table></div>
           <div className="kd-mobile small-list">{list.map(r=><ReceiptCard key={r.id} receipt={card(r)} onSelect={select}/>)}</div>
         </>}
-        <p className="hint">ERP 양식은 확인한 16열을 채우며 나머지 10열은 매핑상태 시트에 사유를 남깁니다.</p>
+        <p className="hint">비용구분은 원본 계정표와 전표에서 확인된 경우에만 표시합니다. 빈칸 사유는 매핑상태 시트에서 확인하세요.</p>
       </section>
     </div>
   </>
 
   return <div className="entry">
     <div className="headline"><div>
-      <button disabled={working} className="link back" onClick={()=>stage==='usage'?go('amount'):go(editing?'history':'photo')}><Icon name="back"/>이전</button>
+      <button disabled={working||reading} className="link back" onClick={()=>stage==='usage'?go('amount'):go(editing?'history':'photo')}><Icon name="back"/>이전</button>
       <h1>{approved?'승인된 영수증':returned?'영수증 보완':editing?'영수증 수정':'영수증 등록'}</h1></div>
-      <button disabled={working} className="btn" onClick={()=>{if(editing||!draft.merchantName||confirm('입력 내용을 지우고 내역으로 돌아갈까요?')){reset();go('history')}}}>내역으로</button>
+      <button disabled={working||reading} className="btn" onClick={()=>{if(editing||!draft.merchantName||confirm('입력 내용을 지우고 내역으로 돌아갈까요?')){reset();go('history')}}}>내역으로</button>
     </div>
     <div className="entry-grid">
       <aside className="panel original">
         <div className="section-title"><h2>첨부 사진</h2>{origin&&<Flag value={origin}/>}</div>
-        {preview?<><img src={preview} alt="영수증 원본"/><OriginalViewer src={preview} title="첨부 영수증"/></>:<div className="empty"><Icon name="file" size={36}/><span>첨부된 사진이 없습니다.</span></div>}
-        {!editing&&<button className="btn" onClick={()=>go('photo')}><Icon name="upload"/>{file?'사진 변경':'사진 첨부'}</button>}
+        {preview?<OriginalViewer src={preview} title="첨부 영수증" thumbnail="영수증 원본"/>:<div className="empty"><Icon name="file" size={36}/><span>첨부된 사진이 없습니다.</span></div>}
+        {!editing&&<button className="btn" disabled={reading} onClick={()=>go('photo')}><Icon name="upload"/>{file?'사진 변경':'사진 첨부'}</button>}
+        {file&&!editing&&stage==='amount'&&origin==='직접 입력'&&<button type="button" className="btn" disabled={reading||working}
+          onClick={()=>void analyze(true)}>{reading?'인식 중…':'빈칸만 로컬 OCR 재시도'}</button>}
         <div className="identity"><b>{user.name}</b><small>{user.department} · {user.employeeNo}</small></div>
       </aside>
       <section className="panel block">
@@ -275,15 +285,15 @@ export function EmployeeApp({user,settings}:{user:Employee;settings:Settings}){
           <fieldset className="block form-section" disabled={approved}><InfoFields value={draft} change={patch}/></fieldset>
           {duplicate&&<Alert>같은 승인번호·사업자번호·결제일의 등록 내역이 있습니다.</Alert>}
           <div className="actions between">
-            {editing&&!approved&&<button disabled={working||conflict} className="btn danger" onClick={()=>setRemove(true)}>삭제</button>}
-            <button className="btn primary" onClick={()=>validate()?setError(validate()):go('usage')}>{approved?'사용 정보 보기':'사용 정보 입력'}<Icon name="next"/></button>
+            {editing&&!approved&&<button disabled={working||reading||conflict} className="btn danger" onClick={()=>setRemove(true)}>삭제</button>}
+            <button className="btn primary" disabled={reading||working} onClick={()=>validate()?setError(validate()):go('usage')}>{approved?'사용 정보 보기':'사용 정보 입력'}<Icon name="next"/></button>
           </div>
           {remove&&<div className="delete" role="alert"><strong>첨부 사진과 내역을 삭제할까요?</strong>
-            <div className="actions"><button disabled={working} className="btn" onClick={()=>setRemove(false)}>취소</button>
-            <button disabled={working||conflict} className="btn danger" onClick={erase}>영구 삭제</button></div></div>}
+            <div className="actions"><button disabled={working||reading} className="btn" onClick={()=>setRemove(false)}>취소</button>
+            <button disabled={working||reading||conflict} className="btn danger" onClick={erase}>영구 삭제</button></div></div>}
         </>:<>
           <div className="expense"><span>{draft.merchantName} · {draft.paidOn}</span><b>{won(draft.total)}</b></div>
-          <fieldset className="block form-section" disabled={approved||working}>
+          <fieldset className="block form-section" disabled={approved||working||reading}>
           <div className="field-grid">
             <label>계정과목<select aria-label="계정과목" value={draft.purposeAccount??''} onChange={e=>patch({purposeAccount:e.target.value||null,purposeSubAccount:null})}>
               <option value="">계정과목 선택</option>{accounts.map(a=><option key={a.account} value={a.account}>{a.name}</option>)}</select></label>
@@ -305,8 +315,8 @@ export function EmployeeApp({user,settings}:{user:Employee;settings:Settings}){
           {duplicate&&<Alert>같은 거래가 등록돼 있습니다. 중복 영수증인지 확인하세요.</Alert>}
           </fieldset>
           {!approved&&<label className="check"><input type="checkbox" checked={approval} onChange={e=>approve(e.target.checked)}/>원본과 결제금액, 사용 정보를 확인했습니다.</label>}
-          <div className="actions between"><button disabled={working} className="btn" onClick={()=>go('amount')}>금액 확인</button>
-            {!approved&&<button disabled={working||!approval||conflict} className="btn primary" onClick={save}><Icon name="check"/>{working?'저장 결과 확인 중…':returned?'보완 후 재제출':editing?'수정 저장':'등록 완료'}</button>}</div>
+          <div className="actions between"><button disabled={working||reading} className="btn" onClick={()=>go('amount')}>금액 확인</button>
+            {!approved&&<button disabled={working||reading||!approval||conflict} className="btn primary" onClick={save}><Icon name="check"/>{working?'저장 결과 확인 중…':returned?'보완 후 재제출':editing?'수정 저장':'등록 완료'}</button>}</div>
         </>}
       </section>
     </div>

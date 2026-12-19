@@ -66,3 +66,7 @@ node --disable-warning=ExperimentalWarning integration/start.ts
 개발1과 개발2는 같은 출처의 `/api` 아래에서 JSON을 주고받습니다. 이미지 전송과 엑셀 다운로드는 파일을 사용합니다. 승인번호는 문자열로 보존하고 읽지 못한 금액은 `null`, 실제 0원은 `0`으로 구분합니다.
 
 실제 영수증, ERP 원본, 개인정보와 인증키는 커밋하지 않습니다. 외부 도구의 저장소 연결, 유료 사용, 공개 배포는 이번 역할 승인 범위에 포함되지 않습니다.
+
+### 현장 기준 업데이트
+
+[세션 1 공통 기준서](docs/field-standard.md)에서 필수 12개, 선택 과제, 공식 검증 사례, 제출 시각과 [검증 현황](docs/field-validation.md)을 확인한다.

@@ -6,7 +6,7 @@ import {normalizeEmployeeNo,ValidationError} from '../server/src/domain.ts'
 import {accessCodes,jsonBody,reply,sessions,type Codes} from './session.ts'
 import {visionEndpoint} from './vision.ts'
 import {previewDocument} from './preview.ts'
-import {provider} from './provider.ts'
+import {recognition} from './recognition.ts'
 import {confirmations} from './confirmation.ts'
 import {decideReceipt} from './workflow.ts'
 
@@ -22,8 +22,8 @@ export function createService(options:{dataDir:string;lookup?:LookupCatalog;code
   const lookup=options.lookup??createSyntheticLookup()
   const auth=sessions(options.codes??accessCodes(dataDir,lookup),lookup)
   const reviews=confirmations(dataDir)
-  const ai=provider({env,send:options.send})
-  const vision=visionEndpoint(env)
+  const ai=recognition(env,undefined,options.send)
+  const vision=visionEndpoint(env,ai)
   const assets=options.assets??join(root,'web','dist')
   const app=createApp({dataDir,lookup,scope:auth.scope,extension:async(req,res,url,store)=>{
     const path=url.pathname

@@ -7,6 +7,7 @@ import './original.css'
 
 type Props={
   title:string
+  thumbnail?:string
   src?:string
   file?:File
   position?:number
@@ -14,7 +15,7 @@ type Props={
   voucher?:string
 }
 const sizes=[75,100,125,150,200,250,300]
-export function OriginalViewer({title,src,file,position,comparison,voucher}:Props){
+export function OriginalViewer({title,thumbnail,src,file,position,comparison,voucher}:Props){
   const dialog=useRef<HTMLDialogElement>(null)
   const [visible,set]=useState(false)
   const [attempt,retry]=useState(0)
@@ -54,7 +55,10 @@ export function OriginalViewer({title,src,file,position,comparison,voucher}:Prop
     set(false);display('');fail('')
   }
   return <>
-    <button type="button" className="link" onClick={()=>set(true)}><Icon name="scan" size={18}/>원본 확대</button>
+    <button type="button" className={thumbnail?'zoom-photo':'link'} onClick={()=>set(true)}
+      aria-label={thumbnail?(thumbnail==='영수증 원본'?'원본 확대':thumbnail+' 확대'):'원본 확대'}>
+      {thumbnail?<img src={src} alt={thumbnail}/>:<><Icon name="scan" size={18}/>원본 확대</>}
+    </button>
     {visible&&createPortal(<dialog className="proof-modal" ref={dialog} aria-label="원본 크게 보기"
         onCancel={e=>{e.preventDefault();close()}}>
       <div className="proof-heading">

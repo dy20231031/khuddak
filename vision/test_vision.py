@@ -19,6 +19,16 @@ sample = [('가상편의점',), ('사업자번호', '123-45-67890'), ('서울시
 
 
 class OCRTests(unittest.TestCase):
+    def test_city_from_address_only(self):
+        from fields import locate_city
+        for address, expected in [
+            ('주소:경기도수원시영통구 가상로', '수원시'), ('부산광역시 해운대구', '부산시'),
+            ('세종특별자치시 가상동', '세종시'), ('강원특별자치도 원주시', '원주시'),
+            ('전북특별자치도전주시완산구', '전주시'), ('서울 강남구 가상길', '서울시'),
+            ('결제일시 2026-12-19', None), ('서울 마트', None), ('결제시 포인트', None),
+        ]:
+            self.assertEqual(locate_city(address), expected)
+
     def test_fields(self):
         data, proof = extract(words(sample + [('카드번호', '0000-0000-0000-0000'), ('대표자', '가상인')]))
         self.assertEqual(data, dict(merchantName='가상편의점', city='서울시', paidOn='2026-12-19',

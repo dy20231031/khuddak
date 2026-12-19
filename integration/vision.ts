@@ -4,6 +4,7 @@ import {join, resolve} from 'node:path'
 import type {IncomingMessage, ServerResponse} from 'node:http'
 import {readBody} from '../server/src/multipart.ts'
 import {ValidationError} from '../server/src/domain.ts'
+import {recognition} from './recognition.ts'
 
 const root = resolve(import.meta.dirname,'..')
 const windows = process.platform==='win32'
@@ -11,7 +12,7 @@ const venv = join(root,'.venv',windows?'Scripts/python.exe':'bin/python')
 const formats = new Set(['pdf','pptx','xlsx','png','jpeg','jpg','webp'])
 const limit = 40*1024*1024
 
-export function visionEndpoint(env:NodeJS.ProcessEnv=process.env) {
+export function visionEndpoint(env:NodeJS.ProcessEnv=process.env,adapter=recognition(env)) {
   let busy=false
   return async function vision(req:IncomingMessage,res:ServerResponse,format:string) {
     if(!formats.has(format)) throw new ValidationError(415,'FORMAT','지원하지 않는 문서 형식입니다.')
@@ -63,6 +64,7 @@ export function visionEndpoint(env:NodeJS.ProcessEnv=process.env) {
             try {
               const event=JSON.parse(line)
               if(!['receipt','progress','error','done'].includes(event.type))continue
+              if(event.type==='receipt')event.receipt=adapter.local(event.receipt)
               timer.refresh()
               res.write(JSON.stringify(event)+'\n')
               if(event.type==='done'||event.type==='error')complete=true

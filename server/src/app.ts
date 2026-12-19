@@ -25,7 +25,7 @@ import { parseMultipart, readBody, type MultipartFile } from './multipart.ts'
 import { buildXlsx, type CellValue, type SheetSpec } from './xlsx.ts'
 import { ErpLedgerError, parseErpLedger, readLedgerWorkbook } from './erp-ledger.ts'
 import { XlsxReadError } from './xlsx-reader.ts'
-import { MOBILE_EXPORT_MAPPING_VERSION, MOBILE_MAPPING_SUMMARY, mobileDraftSheets } from './mobile-export.ts'
+import { exportSummary, mobileDraftSheets } from './mobile-export.ts'
 
 export type AppOptions = {
   dataDir: string
@@ -684,6 +684,7 @@ export function createApp(options: AppOptions) {
     if (method === 'GET' && path === '/api/exports/receipts-mobile-draft.xlsx') {
       const filters = parseFilters(url.searchParams)
       const receipts = store.listReceipts(filters)
+      const mapping = exportSummary(lookup)
       const workbook = buildXlsx(mobileDraftSheets(receipts, lookup))
       const label = filters.month ?? 'all'
       response.writeHead(200, {
@@ -691,9 +692,9 @@ export function createApp(options: AppOptions) {
         'Content-Type': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
         'Content-Length': workbook.length,
         'Content-Disposition': `attachment; filename="receipts-mobile-draft-${label}.xlsx"`,
-        'X-Mobile-Mapping-Version': MOBILE_EXPORT_MAPPING_VERSION,
-        'X-Mobile-Mapped-Columns': `${MOBILE_MAPPING_SUMMARY.confirmedColumns}/${MOBILE_MAPPING_SUMMARY.totalColumns}`,
-        'X-Mobile-Pending-Columns': `${MOBILE_MAPPING_SUMMARY.pendingColumns}/${MOBILE_MAPPING_SUMMARY.totalColumns}`,
+        'X-Mobile-Mapping-Version': mapping.version,
+        'X-Mobile-Mapped-Columns': `${mapping.confirmedColumns}/${mapping.totalColumns}`,
+        'X-Mobile-Pending-Columns': `${mapping.pendingColumns}/${mapping.totalColumns}`,
       })
       response.end(workbook)
       return

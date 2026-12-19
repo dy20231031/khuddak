@@ -31,11 +31,12 @@ export function provider(options:Options={}) {
   const model=env.KHUDDAK_LLM_MODEL??'qwen3.5:27b'
   const base=env.KHUDDAK_LLM_BASE_URL?.replace(/\/+$/,'')
   const token=env.KHUDDAK_LLM_API_KEY
-  const enabled=env.KHUDDAK_LLM_PROVIDER==='onsite'&&env.KHUDDAK_FINAL_EVALUATION==='1'
+  const enabled=(!env.KHUDDAK_PROFILE||env.KHUDDAK_PROFILE==='evaluation') && env.KHUDDAK_LLM_PROVIDER==='onsite'&&env.KHUDDAK_FINAL_EVALUATION==='1'
     &&model==='qwen3.5:27b'&&!!base&&!!token
   let inFlight=false,cooldown=0
   function describe(){
-    return {enabled,model:enabled?model:null,source:enabled?'현장 LLM':'로컬 OCR'}
+    return {enabled,model:enabled?model:null,source:enabled?'현장 LLM':'로컬 OCR',
+      recognition:'LOCAL_OCR', configured:enabled?'COMPANY_LLM':'LOCAL_OCR'}
   }
   async function check(input:{manual?:boolean;anonymous?:boolean;receipt:Amounts;erp:Amounts}){
     if(!enabled)throw new ValidationError(403,'DISABLED','현장 LLM은 최종 평가용 설정에서만 사용할 수 있습니다.')
@@ -60,7 +61,7 @@ export function provider(options:Options={}) {
       if(!response.ok)throw new Error()
       const answer=await response.json()
       const result=readResult(answer.choices[0].message.content)
-      return {...result,source:options.send?'모의 응답':'사내 LLM',model}
+      return {...result,source:options.send?'모의 응답':'사내 LLM',model,provider:'COMPANY_LLM',mock:!!options.send}
     }catch{
       cooldown=now()+10_000
       throw new ValidationError(503,'ON_SITE_UNAVAILABLE','현장 응답을 받지 못했습니다. 입력과 기존 대조를 유지합니다. 직접 검토하거나 10초 후 다시 요청하세요.')
