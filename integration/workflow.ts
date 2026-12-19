@@ -21,6 +21,9 @@ export function decideReceipt(store: SqliteStore, id: string, input: Record<stri
     const current = store.getReceipt(id)
     // The store rechecks version and state inside the write transaction. Keep its conflict errors.
     if (current?.workflow.version === version && current.workflow.state === 'submitted') {
+      if (current.duplicateState === 'suspect') {
+        throw new ValidationError(422, 'DUPLICATE_REVIEW_REQUIRED', '중복 의심 내역입니다. 별도 거래인지 확인하거나 보완을 요청하세요.')
+      }
       const check = checkSettlement(current)
       if (check.blocked) {
         throw new ValidationError(422, 'SETTLEMENT_INVALID', check.issues.join(' / ') + '. 사원에게 보완을 요청하세요.')

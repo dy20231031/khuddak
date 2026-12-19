@@ -1,5 +1,6 @@
 import {BuroKeypad} from './BuroKeypad'
 import {BuroHome} from './BuroHome'
+import {checkSettlement} from '../../../integration/settlement.ts'
 import {OpenRow,Shortcut} from './BuroList'
 import {useEffect,useRef,useState} from 'react'
 import {CaptureScreen,type EmployeeReceipt} from '../ui'
@@ -17,7 +18,7 @@ type PhotoAction='scan'|'manual'
 const blank=(employeeNo:string):Draft=>({employeeNo,merchantName:'',businessNo:null,paidOn:null,approvalNo:null,
   total:null,taxableSupply:null,exempt:null,vat:null,projectId:null,purposeAccount:null,purposeSubAccount:null,companions:[]})
 const needsCheck=(r:Receipt)=>r.workflow?.state==='returned'||r.workflow?.state!=='approved'&&
-  (r.vat===null||r.total===null||r.taxableSupply===null||!r.approvalNo||!r.purposeAccount||!r.projectId||unbalanced(r))
+  (r.duplicateState==='suspect'||checkSettlement(r).blocked||r.taxableSupply==null||r.exempt==null||!r.approvalNo)
 const filters={all:'전체 상태',pending:'확인할 영수증',returned:stateNames.returned,check:'확인 필요',submitted:stateNames.submitted,approved:stateNames.approved} as const
 type Filter=keyof typeof filters
 const statusOf=(r:Receipt)=>r.workflow?.state==='returned'?'returned':needsCheck(r)?'check':r.workflow?.state??'submitted'
@@ -95,8 +96,29 @@ export function EmployeeApp({user,settings,logout}:{user:Employee;settings:Setti
   const selectedAccount=accounts.find(a=>a.account===draft.purposeAccount)
   const available=people.filter(p=>p.employeeNo!==user.employeeNo&&!draft.companions.some(c=>c.type==='internal'&&c.employeeNo===p.employeeNo)&&
     (p.employeeNo+p.name+p.department).toLowerCase().replace(/[\s-]/g,'').includes(personQuery.toLowerCase().replace(/[\s-]/g,'')))
-  const duplicate=rows.some(r=>r.id!==editing?.id&&draft.approvalNo&&r.approvalNo===draft.approvalNo
+  const guard=checkSettlement(draft)
+  const [paidRows,cachePaid]=useState<Receipt[]>([])
+  const [blockedCopy,compareCopy]=useState<Receipt>()
+  const paidMonth=draft.paidOn?.slice(0,7)
+  const composing=stage==='usage'||stage==='amount'
+  useEffect(()=>{
+    cachePaid([])
+    if(!composing||!paidMonth||paidMonth===month||!/^\d{4}-\d{2}$/.test(paidMonth))return
+    let active=true
+    api<{items:Receipt[]}>('/receipts?month='+paidMonth).then(({items})=>{if(active)cachePaid(items)})
+      .catch(()=>{ /* DB duplicate enforcement still runs on every save. */ })
+    return ()=>{active=false}
+  },[composing,paidMonth,month,refresh])
+  const duplicate=blockedCopy??(paidMonth===month?rows:paidRows).find(r=>r.id!==editing?.id&&draft.approvalNo?.trim()&&r.approvalNo===draft.approvalNo.trim()
     &&r.paidOn===draft.paidOn&&r.businessNo?.replace(/\D/g,'')===draft.businessNo?.replace(/\D/g,''))
+  const comparison=duplicate&&!approved&&<div className="duplicate-compare" role="alert">
+    <b>중복 확인 · 본인 등록 내역</b>
+    <p>{duplicate.paidOn} · {duplicate.merchantName} · 승인번호 {duplicate.approvalNo??'미확인'}</p>
+    <strong>기존 {won(duplicate.total)} · 입력 {won(draft.total)}</strong>
+    <button className="link" type="button" disabled={working||reading} onClick={()=>{
+      if(confirm('현재 입력 대신 기존 영수증을 열까요?')){reset(duplicate);changeMonth(duplicate.paidOn!.slice(0,7));go('amount')}
+    }}>기존 영수증 열기</button>
+  </div>
   useEffect(()=>{
     let active=true
     setLoading(true);failList('')
@@ -153,6 +175,7 @@ export function EmployeeApp({user,settings,logout}:{user:Employee;settings:Setti
     window.scrollTo({top:0})
   }
   function reset(r?:Receipt){
+    compareCopy(undefined)
     selection.current++;prepare(false);photoReturn.current=null
     setPhotoAction(null);setPhotoRead(null);setProjectQuery('');setProjectMessage('')
     controller.current?.abort();controller.current=null;edit(r);setReading(false);setFile(undefined);setOrigin('')
@@ -183,6 +206,7 @@ export function EmployeeApp({user,settings,logout}:{user:Employee;settings:Setti
     if(row){reset(row);go('amount')}
   }
   function patch(data:Partial<Draft>){
+    compareCopy(undefined)
     setDraft(d=>({...d,...data}));key.current=crypto.randomUUID();setError('');approve(false)
   }
   async function choose(photo:File|Promise<File>){
@@ -263,6 +287,15 @@ export function EmployeeApp({user,settings,logout}:{user:Employee;settings:Setti
   }
 
   function failedChange(e:unknown){
+    if(e instanceof ApiError&&e.code==='DUPLICATE_RECEIPT'){
+      const submittedKey=key.current
+      if(e.duplicateOf)api<{receipt:Receipt}>('/receipts/'+e.duplicateOf).then(({receipt})=>{
+        if(key.current===submittedKey&&receipt.employeeNo===user.employeeNo)compareCopy(receipt)
+      }).catch(()=>{})
+      approve(false)
+      setError('이미 등록된 영수증입니다. 저장하지 않았습니다. 입력한 정보와 사진을 확인해 주세요.')
+      return
+    }
     if(e instanceof ApiError&&['STALE_RECEIPT','RECEIPT_APPROVED'].includes(e.code))setConflict(true)
     setError(reason(e))
   }
@@ -280,20 +313,25 @@ export function EmployeeApp({user,settings,logout}:{user:Employee;settings:Setti
     if(validate()){go('amount');setError(validate());return}
     if(Boolean(draft.purposeAccount)!==Boolean(draft.purposeSubAccount)){setError('계정과목과 세목을 함께 선택하세요.');return}
     if(external.trim()){setError('외부 동반자를 추가하거나 입력을 지워 주세요.');return}
+    const inside=draft.companions.flatMap(c=>c.type==='internal'?[c.employeeNo.trim().toUpperCase()]:[])
+    if(new Set([user.employeeNo.trim().toUpperCase(),...inside]).size!==inside.length+1){
+      setError('본인 또는 이미 추가한 사원은 동반자로 등록할 수 없습니다.');return
+    }
     if(!approval){setError('영수증과 입력 내용을 확인하고 아래 확인란을 선택하세요.');return}
     const payload={...draft,companions:draft.companions.map(c=>c.type==='internal'?{type:c.type,employeeNo:c.employeeNo}:c)}
     locked.current=true;setWorking(true);setError('')
     try{
-      if(editing)await api('/receipts/'+editing.id,{...post(payload,'PATCH'),headers:{'Content-Type':'application/json',...versionHeaders}})
+      let result:{receipt:Receipt}
+      if(editing)result=await api('/receipts/'+editing.id,{...post(payload,'PATCH'),headers:{'Content-Type':'application/json',...versionHeaders}})
       else{
         const form=new FormData()
         form.set('metadata',JSON.stringify(payload))
         if(file)form.set('image',file,'receipt.'+file.name.split('.').pop())
-        await api('/receipts',{method:'POST',headers:{'Idempotency-Key':key.current},body:form})
+        result=await api('/receipts',{method:'POST',headers:{'Idempotency-Key':key.current},body:form})
       }
       const message=returned?'보완한 영수증을 다시 제출했습니다.':editing?'변경한 내역을 저장했습니다.':'영수증을 등록했습니다.'
       setMonth(draft.paidOn!.slice(0,7));clearFilters();setLoading(true);reload(x=>x+1)
-      reset();go('history');inform(message)
+      reset();go('history');inform(message+(result?.receipt?.duplicateState==='suspect'?' 중복 의심으로 정산에서 제외했습니다. 관리자 확인이 필요합니다.':guard.blocked?' 보완할 항목이 있어 승인 전까지 정산되지 않습니다.':''))
     }catch(e){failedChange(e)}finally{locked.current=false;setWorking(false)}
   }
   async function erase(){
@@ -423,7 +461,7 @@ export function EmployeeApp({user,settings,logout}:{user:Employee;settings:Setti
           {!approved&&<p className="hint">인식한 항목은 원본과 비교하세요. 빈칸은 미확인으로 저장됩니다.</p>}
           {!approved&&<BuroKeypad value={draft} save={patch}/>}
           <fieldset className="block form-section" disabled={approved}><InfoFields value={draft} change={patch}/></fieldset>
-          {duplicate&&<Alert>같은 승인번호·사업자번호·결제일의 등록 내역이 있습니다.</Alert>}
+          {comparison}
           <div className="actions between">
             {editing&&!approved&&<button disabled={working||reading||conflict} className="btn danger" onClick={()=>setRemove(true)}>삭제</button>}
             <button className="btn primary" disabled={reading||working} onClick={()=>validate()?setError(validate()):go('usage')}>{approved?'사용 정보 보기':'사용 정보 입력'}<Icon name="next"/></button>
@@ -467,9 +505,12 @@ export function EmployeeApp({user,settings,logout}:{user:Employee;settings:Setti
             <button disabled={!external.trim()} className="btn" onClick={()=>{patch({companions:[...draft.companions,{type:'external',name:external.trim()}]});setExternal('')}}>추가</button></div>
           <div className="actions">{draft.companions.map((c,i)=><button className="btn" key={i} onClick={()=>patch({companions:draft.companions.filter((_,j)=>j!==i)})}>
             {c.type==='internal'?'내부':'외부'} · {c.name}<Icon name="close" size={16}/></button>)}</div>
-          {duplicate&&<Alert>같은 거래가 등록돼 있습니다. 중복 영수증인지 확인하세요.</Alert>}
+          {comparison}
+          {guard.blocked&&!approved&&<div className="settlement-error" role="alert"><b>보완 대상 · 현재 상태에서는 승인할 수 없습니다.</b>
+            {guard.issues.map(issue=><p key={issue}>{issue}</p>)}<p>원본을 확인해 수정하거나 보완 대상으로 저장하세요. 정산에서는 제외됩니다.</p></div>}
+          {guard.needsReview&&!approved&&<p className="review-partial">미표시 항목은 추정하지 않고 빈칸으로 유지합니다. 관리자 원본 확인 후 승인할 수 있습니다.</p>}
           </fieldset>
-          {!approved&&<label className="check"><input type="checkbox" checked={approval} onChange={e=>approve(e.target.checked)}/>원본과 결제금액, 사용 정보를 확인했습니다.</label>}
+          {!approved&&<label className="check"><input type="checkbox" checked={approval} onChange={e=>approve(e.target.checked)}/>{guard.blocked?'미확인 내용을 보완 대상으로 저장합니다.':'원본과 결제금액, 사용 정보를 확인했습니다.'}</label>}
           <div className="actions between"><button disabled={working||reading} className="btn" onClick={()=>go('amount')}>금액 확인</button>
             {!approved&&<button disabled={working||reading||!approval||conflict} className="btn primary" onClick={save}><Icon name="check"/>{working?'저장 결과 확인 중…':returned?'보완 후 재제출':editing?'수정 저장':'등록 완료'}</button>}</div>
         </>}

@@ -25,7 +25,7 @@ export function Inbox({month,setMonth}:{month:string;setMonth:(value:string)=>vo
   const check=row&&checkSettlement(row)
   const [verified,verify]=useState('')
   const revision=row?.id+'@'+row?.workflow?.version
-  const canApprove=!!check&&!check.blocked&&(!check.needsReview||verified===revision)
+  const canApprove=!!check&&!check.blocked&&row.duplicateState!=='suspect'&&(!check.needsReview||verified===revision)
   const account=lookups.accounts.find(a=>a.account===row?.purposeAccount)
   useEffect(()=>{
     Promise.all([api<{items:Account[]}>('/lookups/accounts'),api<{items:Project[]}>('/lookups/projects')])
@@ -88,13 +88,14 @@ export function Inbox({month,setMonth}:{month:string;setMonth:(value:string)=>vo
         <div className="buro queue-items">
           {visible.map(r=><OpenRow key={r.id} disabled={busy} selected={row.id===r.id}
             title={r.merchantName} subtitle={r.employeeName+' · '+(r.paidOn?.replaceAll('-','.')??'—')+' · '+r.department}
-            value={won(r.total)} status={checkSettlement(r).blocked?'검산·보완 필요':stateName(r)} icon="receipt_long"
+            value={won(r.total)} status={r.duplicateState==='suspect'?'중복 의심':checkSettlement(r).blocked?'검산·보완 필요':stateName(r)} icon="receipt_long"
             tone={checkSettlement(r).blocked?0:r.workflow?.state==='approved'?2:r.workflow?.state==='returned'?0:1}
             action={()=>{pick(r.id);inform('');alert('')}}/>)}
         </div>
       </section>
       <section className="panel block">
         <div className="section-title"><h2>{row.merchantName}</h2><Flag value={stateName(row)}/></div>
+        {row.duplicateState==='suspect'&&<p role="alert" className="settlement-error">중복 의심 · 정산 제외 중입니다. 별도 결제 근거를 확인하거나 보완을 요청하세요.</p>}
         <div className="sources"><div><small>제출자</small><strong>{row.employeeName} · {row.employeeNo}</strong>{row.department}</div>
           <div><small>결제일 · 승인번호</small><strong>{row.paidOn} · {row.approvalNo??'미확인'}</strong>사업자 {row.businessNo}</div></div>
         <dl className="receipt-data">
