@@ -211,4 +211,3 @@ def extract(words):
     if warnings:
         values['warning'] = ' '.join(dict.fromkeys(warnings))
     return values, evidence
-

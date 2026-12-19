@@ -30,6 +30,8 @@ import { MOBILE_EXPORT_MAPPING_VERSION, MOBILE_MAPPING_SUMMARY, mobileDraftSheet
 export type AppOptions = {
   dataDir: string
   lookup?: LookupCatalog
+  extension?: (request: IncomingMessage, response: ServerResponse, url: URL) => Promise<boolean>
+  scope?: (request: IncomingMessage) => {role:'admin'} | {role:'employee';employeeNo:string}
 }
 
 type Aggregate = {
@@ -121,7 +123,7 @@ function sendError(response: ServerResponse, error: unknown) {
     })
     return
   }
-  console.error(error)
+  console.error('Internal server error', error instanceof Error ? error.name : 'unknown')
   sendJson(response, 500, { error: { code: 'INTERNAL_ERROR', message: '서버 내부 오류가 발생했습니다.' } })
 }
 
@@ -332,7 +334,22 @@ export function createApp(options: AppOptions) {
   async function handle(request: IncomingMessage, response: ServerResponse) {
     const method = request.method ?? 'GET'
     const url = new URL(request.url ?? '/', 'http://localhost')
+    if (options.extension && await options.extension(request, response, url)) return
     const path = url.pathname
+    const scope = options.scope?.(request)
+    const owner = scope?.role === 'employee' ? normalizeEmployeeNo(scope.employeeNo) : null
+    const refuse = () => { throw new ValidationError(403, 'FORBIDDEN', '이 계정으로 접근할 수 없습니다.') }
+    if (owner !== null) {
+      if (!owner || path.startsWith('/api/erp/') || path.startsWith('/api/reviews')) refuse()
+      const requested = url.searchParams.get('employeeNo')
+      if (requested && normalizeEmployeeNo(requested) !== owner) refuse()
+      url.searchParams.set('employeeNo', owner)
+      const target = /^\/api\/receipts\/([^/]+)(?:\/image)?$/.exec(path)
+      if (target && store.getReceipt(target[1])?.employeeNormalized !== owner) {
+        throw new ValidationError(404, 'NOT_FOUND', '영수증을 찾을 수 없습니다.')
+      }
+    }
+    if (scope?.role === 'admin' && method !== 'GET' && path.startsWith('/api/receipts')) refuse()
 
     if (method === 'GET' && path === '/api/health') {
       sendJson(response, 200, {
@@ -395,6 +412,7 @@ export function createApp(options: AppOptions) {
       }
 
       const draft = validateReceiptInput(metadata, lookup)
+      if (owner !== null && draft.employeeNormalized !== owner) refuse()
       const id = randomUUID()
       let imageMeta: ImageMeta | null = null
       let imagePath: string | null = null
@@ -460,6 +478,7 @@ export function createApp(options: AppOptions) {
         if (!current) throw new ValidationError(404, 'NOT_FOUND', '영수증을 찾을 수 없습니다.')
         const patch = await readJson(request)
         const draft = validateReceiptPatch(patch, current, lookup)
+        if (owner !== null && draft.employeeNormalized !== owner) refuse()
         const receipt = store.updateReceipt(id, draft)
         sendJson(response, 200, { receipt })
         return

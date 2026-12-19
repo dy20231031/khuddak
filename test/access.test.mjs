@@ -1,0 +1,146 @@
+import {test} from 'node:test'
+import assert from 'node:assert/strict'
+import {mkdtempSync,rmSync} from 'node:fs'
+import {join} from 'node:path'
+import {tmpdir} from 'node:os'
+import {createService} from '../integration/app.ts'
+import {provider} from '../integration/provider.ts'
+import {readXlsx} from '../server/src/xlsx-reader.ts'
+import {randomUUID} from 'node:crypto'
+
+const codes={admin:randomUUID(),employees:{'1001':randomUUID(),'A-2002':randomUUID()}}
+const post=value=>({method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(value)})
+const sample={employeeNo:'1001',paidOn:'2026-12-19',businessNo:'000-00-00000',merchantName:'합성문구',
+  approvalNo:'00000123',total:16000,taxableSupply:10000,vat:1000,exempt:5000}
+const local={KHUDDAK_LLM_PROVIDER:'onsite',KHUDDAK_FINAL_EVALUATION:'1',KHUDDAK_LLM_BASE_URL:'https://mock.invalid/v1',KHUDDAK_LLM_API_KEY:randomUUID()}
+const request={manual:true,anonymous:true,receipt:sample,erp:{...sample,taxableSupply:15000,exempt:null}}
+const example=()=>Response.json({choices:[{message:{content:JSON.stringify({status:'inconsistent',inspect:['taxableSupply']})}}]})
+
+async function setup(t){
+  const dir=mkdtempSync(join(tmpdir(),'khuddak-session-'))
+  let app,endpoint
+  async function start(){
+    app=createService({dataDir:dir,codes,env:{}})
+    endpoint='http://127.0.0.1:'+await app.listen(0)
+  }
+  await start()
+  t.after(async()=>{await app.close();rmSync(dir,{recursive:true,force:true})})
+  const call=(url,init={})=>fetch(endpoint+url,init)
+  async function login(id){
+    const data=id?{role:'employee',employeeNo:id,code:codes.employees[id]}:{role:'admin',code:codes.admin}
+    const response=await call('/api/session',post(data))
+    assert.equal(response.status,200)
+    const cookie=response.headers.get('set-cookie')
+    assert.match(cookie,/HttpOnly; SameSite=Strict/)
+    return (path,init={})=>call('/api'+path,{...init,headers:{...init.headers,cookie:cookie.split(';')[0]}})
+  }
+  return {call,login,restart:async()=>{await app.close();await start()}}
+}
+
+test('비로그인·위조한 관리자 권한·다른 출처·로그아웃을 서버에서 거절한다',async t=>{
+  const {call,login}=await setup(t)
+  assert.equal((await call('/api/receipts')).status,401)
+  assert.equal((await call('/api/session',post({role:'admin',code:codes.employees['1001']}))).status,401)
+  assert.equal((await call('/api/session',{headers:{origin:'https://example.invalid'}})).status,403)
+  const employee=await login('1001')
+  assert.equal((await employee('/session',{method:'DELETE'})).status,200)
+  assert.equal((await employee('/receipts')).status,401)
+})
+
+test('사원별 목록·상세·첨부·수정·삭제·엑셀·요약 제한과 관리자 전용 검토',async t=>{
+  const {login}=await setup(t)
+  const one=await login('1001'),two=await login('A-2002'),admin=await login()
+  const data=new FormData()
+  data.set('metadata',JSON.stringify(sample))
+  data.set('image',new Blob([Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=','base64')],{type:'image/png'}),'test.png')
+  const {receipt}=await (await one('/receipts',{method:'POST',body:data})).json()
+  const url='/receipts/'+receipt.id
+  assert.equal((await one(url+'/image')).status,200)
+  for(const [path,init] of [[url],[url+'/image'],[url,{...post({total:9}),method:'PATCH'}],[url,{method:'DELETE'}]]){
+    assert.equal((await two(path,init)).status,404,path)
+  }
+  assert.equal((await two('/receipts',post(sample))).status,403)
+  assert.equal((await one(url,{...post({employeeNo:'A-2002'}),method:'PATCH'})).status,403)
+  assert.equal((await admin('/receipts',post(sample))).status,403)
+  assert.equal((await (await two('/receipts')).json()).items.length,0)
+  assert.equal((await (await one('/summary')).json()).total.totalAmount,16000)
+  assert.equal((await (await two('/summary')).json()).total.totalAmount,0)
+  assert.equal((await (await admin('/summary')).json()).total.totalAmount,16000)
+  for(const file of ['receipts','receipts-mobile-draft']){
+    const path='/exports/'+file+'.xlsx'
+    assert.equal((await two(path+'?employeeNo=1001')).status,403)
+    const book=readXlsx(Buffer.from(await (await two(path)).arrayBuffer()))
+    assert.equal(book.sheets.find(s=>s.name===(file==='receipts'?'영수증':'모바일입력_초안')).rows.length,1)
+    assert.ok(!JSON.stringify(book.sheets).includes('합성문구'))
+  }
+  for(const route of ['/erp/xlsx/preview','/erp/import','/reviews','/reviews/query','/onsite/check','/vision?format=pdf'])
+    assert.equal((await one(route,post({}))).status,403,route)
+  assert.equal((await one('/erp/candidates')).status,403)
+  assert.equal((await one('/receipts?employeeNo=A-2002')).status,403)
+  assert.equal((await admin('/onsite/check',post(request))).status,403)
+  assert.equal((await admin(url)).status,200)
+})
+
+test('관리자 확인과 취소는 재시작 후에도 남고 다른 화면의 오래된 변경은 충돌한다',async t=>{
+  const {login,restart}=await setup(t)
+  const ref='b'.repeat(64)
+  let admin=await login()
+  const update=(confirmed,previous)=>admin('/reviews',post({ref,confirmed,previous}))
+  const first=await (await update(true,null)).json()
+  assert.equal(first.confirmed,true)
+  assert.deepEqual(await (await update(true,null)).json(),first)
+  await restart()
+  assert.equal((await admin('/reviews/query',post({refs:[ref]}))).status,401)
+  admin=await login()
+  assert.deepEqual((await (await admin('/reviews/query',post({refs:[ref]}))).json()).items,[first])
+  assert.equal((await update(false,null)).status,409)
+  assert.equal((await (await update(false,first.stamp)).json()).confirmed,false)
+})
+
+test('현장 모델은 명시적으로 설정하고 직접 요청한 비식별 숫자 한 건만 전달한다',async()=>{
+  let calls=0
+  const fake=async(url,init)=>{
+    calls++
+    const body=JSON.parse(init.body)
+    assert.ok(!init.body.includes('합성문구'))
+    assert.ok(!init.body.includes('00000123'))
+    assert.equal(body.reasoning_effort,'none')
+    assert.equal(body.model,'qwen3.5:27b')
+    assert.equal(url,'https://mock.invalid/v1/chat/completions')
+    assert.equal(init.redirect,'error')
+    assert.ok(init.signal instanceof AbortSignal)
+    return example()
+  }
+  await assert.rejects(provider({env:{},send:fake}).check(request),{status:403})
+  const ai=provider({env:local,send:fake})
+  await assert.rejects(ai.check({...request,manual:false}),{status:422})
+  await assert.rejects(ai.check({...request,anonymous:false}),{status:422})
+  assert.equal(calls,0)
+  const result=await ai.check(request)
+  assert.deepEqual([result.source,result.status,result.inspect],['모의 응답','inconsistent',['taxableSupply']])
+  assert.equal(calls,1)
+})
+
+test('모의 연결 실패·빈 본문·빈 답·시간 초과 시 자동 재시도 없이 입력을 유지한다',async()=>{
+  const before=JSON.stringify(request)
+  for(const fail of [()=>{throw Error()},()=>new Response(''),()=>Response.json({choices:[{message:{content:''}}]}),
+    ()=>{throw new DOMException('Timeout','TimeoutError')},()=>new Response(null,{status:503})]){
+    let count=0,clock=0
+    const ai=provider({env:local,send:async()=>++count===1?fail():example(),now:()=>clock})
+    await assert.rejects(ai.check(request),{status:503})
+    await assert.rejects(ai.check(request),{status:429})
+    assert.equal(count,1)
+    assert.equal(JSON.stringify(request),before)
+    clock+=11000
+    assert.equal((await ai.check(request)).source,'모의 응답')
+    assert.equal(count,2)
+  }
+})
+test('모의 지연 중 두 번째 모델 호출을 전송하지 않는다',async()=>{
+  let release
+  const ai=provider({env:local,send:()=>new Promise(r=>{release=r})})
+  const first=ai.check(request)
+  await assert.rejects(ai.check(request),{status:429})
+  release(example())
+  assert.equal((await first).status,'inconsistent')
+})
