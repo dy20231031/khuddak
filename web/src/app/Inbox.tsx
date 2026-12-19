@@ -1,3 +1,4 @@
+import {OpenRow} from './BuroList'
 import {useEffect,useRef,useState} from 'react'
 import {api,post,reason,stateNames,stateName,won,type Account,type Project,type Receipt,type Workflow} from './api'
 import {Alert,Flag,Icon,Month} from './common'
@@ -84,13 +85,12 @@ export function Inbox({month,setMonth}:{month:string;setMonth:(value:string)=>vo
     <Alert>{error}</Alert><Alert ok>{message}</Alert>
     {!row?<div className="panel empty"><Icon name="empty"/>{loading?'제출 내역을 조회하고 있습니다.':'조건에 맞는 제출 내역이 없습니다.'}</div>:<div className="review-grid">
       <section className="panel queue block"><h3>제출 내역 {visible.length}건</h3>
-        <div className="queue-items">
-          {visible.map(r=><button className="queue-item" key={r.id} disabled={busy} aria-pressed={row.id===r.id} onClick={()=>{pick(r.id);inform('');alert('')}}>
-            <span><b>{r.merchantName}</b><Flag value={stateName(r)}/></span>
-            <span>{r.employeeName}<strong>{won(r.total)}</strong></span>
-            <small>{r.paidOn} · {r.department}</small>
-            {checkSettlement(r).blocked&&<small className="amount-error">검산·보완 필요</small>}
-          </button>)}
+        <div className="buro queue-items">
+          {visible.map(r=><OpenRow key={r.id} disabled={busy} selected={row.id===r.id}
+            title={r.merchantName} subtitle={r.employeeName+' · '+(r.paidOn?.replaceAll('-','.')??'—')+' · '+r.department}
+            value={won(r.total)} status={checkSettlement(r).blocked?'검산·보완 필요':stateName(r)} icon="receipt_long"
+            tone={checkSettlement(r).blocked?0:r.workflow?.state==='approved'?2:r.workflow?.state==='returned'?0:1}
+            action={()=>{pick(r.id);inform('');alert('')}}/>)}
         </div>
       </section>
       <section className="panel block">
