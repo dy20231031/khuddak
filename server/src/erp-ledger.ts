@@ -1,4 +1,9 @@
 import { normalizeBusinessNo } from './normalize.ts'
+import { readXlsx } from './xlsx-reader.ts'
+
+export function readLedgerWorkbook(bytes: Buffer) {
+  return readXlsx(bytes, name => !/(수정후|정답|교정후|corrected|answerkey)/i.test(name.normalize('NFKC').replace(/[\s_.()-]/g, '')))
+}
 import { excelSerialToIso, xlsxCellText, type XlsxCell, type XlsxSheet, type XlsxWorkbook } from './xlsx-reader.ts'
 
 export const ERP_LEDGER_COLUMNS = [

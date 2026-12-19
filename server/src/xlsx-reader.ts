@@ -323,7 +323,7 @@ function relationships(xml: string | null): Map<string, string> {
   return result
 }
 
-export function readXlsx(buffer: Buffer): XlsxWorkbook {
+export function readXlsx(buffer: Buffer, includeSheet: (name: string) => boolean = () => true): XlsxWorkbook {
   const records = readZip(buffer)
   const workbookXml = xmlText(records, 'xl/workbook.xml')
   if (!workbookXml) throw new XlsxReadError('INVALID_XLSX', 'XLSX에서 xl/workbook.xml을 찾을 수 없습니다.')
@@ -341,6 +341,8 @@ export function readXlsx(buffer: Buffer): XlsxWorkbook {
     fallbackIndex += 1
     const attrs = attributes(match[1])
     const name = attrs.name ?? `Sheet${fallbackIndex}`
+    // Do not materialize reference answers as ledger rows, even when they come first.
+    if (!includeSheet(name)) continue
     const relId = attrs['r:id'] ?? Object.entries(attrs).find(([key]) => key.endsWith(':id'))?.[1] ?? `rId${fallbackIndex}`
     const target = rels.get(relId)
     const candidate = target

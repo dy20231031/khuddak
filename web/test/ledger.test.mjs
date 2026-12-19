@@ -1,0 +1,70 @@
+import {test} from 'node:test'
+import assert from 'node:assert/strict'
+import {transactions,reconcile} from '../src/core/ledger.ts'
+
+const common={voucherNo:'DEMO',vendorName:'바다상점',businessNoNormalized:'0000000000',paymentDate:null,managementAmount2:null}
+const cost={...common,sourceRow:4,kind:'expense',debit:15000,lineNo:'C-01'}
+const tax={...common,sourceRow:18,kind:'vat',debit:1000,paymentDate:'2026-12-19',managementAmount2:10000,lineNo:'V-01'}
+const paid={...common,sourceRow:23,kind:'payable',debit:16000,lineNo:'B-99'}
+const scan={voucherNo:'DEMO',location:'2쪽',businessNo:'000-00-00000',approvalNo:'00000088',paidOn:'2026-12-19',merchantName:'바다상점',total:16000,vat:1000,exempt:5000,taxableSupply:10000}
+test('멀리 떨어진 과세행과 비용행을 묶고 합계행과 다른 전표는 제외한다',()=>{
+ const ledger=[cost,paid,{...cost,voucherNo:'OTHER'},tax]
+ const t=transactions(ledger)
+ assert.equal(t.length,2)
+ assert.equal(t[0].approvalNo,null)
+ assert.equal(t[0].exempt,null)
+ const a=reconcile([scan],ledger)
+ assert.equal(a.length,1)
+ assert.equal(a[0].status,'일치')
+ assert.equal(a[0].row.expense,15000)
+})
+test('과세 공급가액만 틀리면 해당 전표행의 값만 권장한다',()=>{
+ const [a]=reconcile([scan],[cost,{...tax,managementAmount2:15000}])
+ assert.equal(a.status,'불일치')
+ assert.deepEqual(a.recommendations.map(f=>[f.key,f.delta,f.left,f.line]),[['taxableSupply',5000,10000,'V-01']])
+ assert.equal(a.fields.find(f=>f.key==='total').delta,0)
+})
+test('금액이 다르더라도 일자와 거래처가 특정되면 차액을 남긴다',()=>{
+ const [a]=reconcile([scan],[{...cost,debit:16000},tax])
+ assert.equal(a.status,'불일치')
+ assert.equal(a.fields.find(f=>f.key==='total').delta,1000)
+})
+test('동일 금액만으로 연결하거나 중복으로 단정하지 않는다',()=>{
+ const [r]=reconcile([{...scan,businessNo:null,merchantName:null,paidOn:null}],[cost,tax])
+ assert.equal(r.status,'확인 필요')
+ assert.equal(r.row,null)
+ assert.equal(r.duplicate,false)
+})
+test('동률 후보에서는 첫 거래를 고르지 않으며 한 전표를 여러 원본이 참조하면 경고한다',()=>{
+ const also=[{...cost,sourceRow:33},{...tax,sourceRow:34}]
+ const [a]=reconcile([scan],[cost,{...tax,sourceRow:5},...also])
+ assert.equal(a.ambiguous,true)
+ assert.equal(a.row,null)
+ assert.equal(a.status,'확인 필요')
+ const two=reconcile([scan,{...scan,location:'3쪽'}],[cost,tax])
+ assert.equal(two.length,2)
+ assert.ok(two.every(r=>r.duplicate && r.status==='확인 필요'))
+})
+test('서로 다른 위치의 다른 거래, 같은 금액을 모두 유지한다',()=>{
+ const tx2=[{...cost,sourceRow:33,businessNoNormalized:'1111111111',vendorName:'들꽃'}, {...tax,sourceRow:34,businessNoNormalized:'1111111111',vendorName:'들꽃'}]
+ const two=reconcile([scan,{...scan,location:'3쪽',businessNo:'1111111111',merchantName:'들꽃'}],[cost,tax,...tx2])
+ assert.deepEqual(two.map(r=>[r.status,r.duplicate]),[['일치',false],['일치',false]])
+})
+test('원본 누락과 전표 누락을 양방향으로 구별하고 부가세행 누락을 0으로 해석하지 않는다',()=>{
+ const rows=reconcile([scan],[{...cost,vendorName:'다른 가게',businessNoNormalized:'9999999999'}])
+ assert.equal(rows.length,2)
+ assert.match(rows[0].reasons[0],/전표 누락/)
+ assert.match(rows[1].reasons[0],/영수증 누락/)
+ assert.equal(rows[1].row.vat,null)
+ assert.equal(reconcile([scan],[cost],false).length,1)
+})
+test('잘못된 사업자번호, 미인식, 흐린 원본은 자동 일치하지 않는다',()=>{
+ for(const patch of [{businessNo:'9999999999'},{vat:null},{warning:'흐린 원본'},{total:0}]) {
+   assert.equal(reconcile([{...scan,...patch}],[tax,cost])[0].status,'확인 필요')
+ }
+})
+test('행 순서가 바뀌어도 각 거래의 공급가액과 세액을 연결한다',()=>{
+ const tx2=[{...cost,sourceRow:33,debit:10000}, {...tax,sourceRow:34,managementAmount2:15000}]
+ const two=transactions([tax,tx2[0],cost,tx2[1]])
+ assert.deepEqual(two.map(t=>[t.expense,t.taxableSupply]),[[15000,15000],[10000,10000]])
+})

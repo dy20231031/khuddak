@@ -23,8 +23,8 @@ import {
 import { createSyntheticLookup, type LookupCatalog } from './lookup.ts'
 import { parseMultipart, readBody, type MultipartFile } from './multipart.ts'
 import { buildXlsx, type CellValue, type SheetSpec } from './xlsx.ts'
-import { ErpLedgerError, parseErpLedger } from './erp-ledger.ts'
-import { XlsxReadError, readXlsx } from './xlsx-reader.ts'
+import { ErpLedgerError, parseErpLedger, readLedgerWorkbook } from './erp-ledger.ts'
+import { XlsxReadError } from './xlsx-reader.ts'
 import { MOBILE_EXPORT_MAPPING_VERSION, MOBILE_MAPPING_SUMMARY, mobileDraftSheets } from './mobile-export.ts'
 
 export type AppOptions = {
@@ -525,7 +525,7 @@ export function createApp(options: AppOptions) {
       }
       let workbook
       try {
-        workbook = readXlsx(workbookBytes)
+        workbook = readLedgerWorkbook(workbookBytes)
       } catch (error) {
         if (error instanceof XlsxReadError) throw new ValidationError(422, error.code, error.message)
         throw error
@@ -545,7 +545,9 @@ export function createApp(options: AppOptions) {
         fileName,
         size: workbookBytes.length,
         workbook: { sheets: workbook.sheets.map((sheet) => ({ name: sheet.name, hidden: sheet.hidden })) },
-        ledger,
+        // 적요는 사원명 등 개인 정보가 섞일 수 있어 비교 화면으로 내보내지 않는다.
+        ledger: { ...ledger, rows: ledger.rows.map(row => ({...row, description: null,
+          managementItem2: row.kind === 'vat' ? row.managementItem2 : null })) },
       })
       return
     }
