@@ -391,3 +391,101 @@ test('프로젝트·사번·이름·부서·기간·상태 복합 필터와 결�
   assert.equal(row[header.indexOf('상태')], '승인 · 정산')
   assert.ok(!JSON.stringify(adminBook.sheets).includes('합성외부인민감'))
 })
+
+test('프로젝트 미지정과 금액 미확인을 상태·프로젝트 필터와 엑셀에서 구분한다', async (t) => {
+  const { baseUrl } = await start(t)
+  const unassigned = await create(
+    baseUrl,
+    sample(41, {
+      employeeNo: '2003',
+      merchantName: '합성 미지정 프로젝트 가맹점',
+      businessNo: '666-66-66666',
+      paidOn: '2026-12-05',
+      approvalNo: '66770001',
+      projectId: null,
+      companions: [],
+      purposeAccount: null,
+      purposeSubAccount: null,
+      total: 5000,
+      taxableSupply: 5000,
+      exempt: 0,
+      vat: 0,
+    }),
+    '2003',
+  )
+  const missing = await create(
+    baseUrl,
+    sample(42, {
+      employeeNo: '2003',
+      merchantName: '합성 금액 미확인 가맹점',
+      businessNo: '666-66-66667',
+      paidOn: '2026-12-06',
+      approvalNo: '66770002',
+      projectId: null,
+      companions: [],
+      purposeAccount: null,
+      purposeSubAccount: null,
+      total: null,
+      taxableSupply: null,
+      exempt: null,
+      vat: null,
+    }),
+    '2003',
+  )
+  assert.equal(unassigned.status, 201, JSON.stringify(unassigned.body))
+  assert.equal(missing.status, 201, JSON.stringify(missing.body))
+  const unassignedId = unassigned.body.receipt.id
+  const missingId = missing.body.receipt.id
+
+  const byUnassigned = await getJson(
+    baseUrl,
+    '/receipts?month=2026-12&projectName=' + encodeURIComponent('프로젝트 미지정'),
+  )
+  assert.equal(byUnassigned.body.count, 2)
+  assert.deepEqual(new Set(byUnassigned.body.items.map((item: any) => item.id)), new Set([unassignedId, missingId]))
+  assert.equal((await getJson(baseUrl, '/receipts?month=2026-12&projectId=__unassigned__')).body.count, 2)
+  assert.equal((await getJson(baseUrl, '/receipts?month=2026-12&projectId=SYN-PRJ-001')).body.count, 0)
+
+  const summary = (await getJson(baseUrl, '/summary?month=2026-12&projectName=' + encodeURIComponent('프로젝트 미지정'))).body
+  assert.equal(summary.statusCounts.all, 2)
+  assert.equal(summary.statusCounts.missingAmount, 1)
+  assert.equal(summary.settlement.receiptCount, 0)
+  assert.deepEqual(summary.byProject, [
+    {
+      count: 2,
+      totalAmount: 5000,
+      expenseAmount: 5000,
+      missingTotalCount: 1,
+      missingExpenseCount: 1,
+      projectId: null,
+      projectName: '프로젝트 미지정',
+    },
+  ])
+  assert.equal((await getJson(baseUrl, '/summary?month=2026-12&status=missingAmount')).body.statusCounts.all, 1)
+  const missingOnly = await getJson(baseUrl, '/receipts?month=2026-12&status=missingAmount')
+  assert.equal(missingOnly.body.count, 1)
+  assert.equal(missingOnly.body.items[0].id, missingId)
+  assert.equal((await getJson(baseUrl, '/receipts?month=2026-12&status=missingAmount,settled')).body.count, 1)
+  assert.equal((await getJson(baseUrl, '/receipts?month=2026-12&status=approved')).body.count, 0)
+
+  const book = readXlsx(
+    Buffer.from(
+      await (
+        await get(baseUrl, '/exports/receipts.xlsx?month=2026-12&scope=all&projectId=__unassigned__')
+      ).response.arrayBuffer(),
+    ),
+  )
+  const overview = rows(book, '정산현황')
+  const missingRow = overview.find((row) => row[0] === '금액 미확인')
+  assert.deepEqual(missingRow, ['금액 미확인', 1, 0, 0, 1, 1])
+  const detail = rows(book, '상세')
+  const header = detail[0]
+  assert.equal(detail.length, 3)
+  for (const row of detail.slice(1)) {
+    assert.equal(row[header.indexOf('프로젝트ID')], null)
+    assert.equal(row[header.indexOf('프로젝트명')], '프로젝트 미지정')
+  }
+  const missingDetail = detail.find((row) => row[0] === missingId)!
+  assert.equal(missingDetail[header.indexOf('총액')], null)
+  assert.equal(missingDetail[header.indexOf('정산구분')], '대기')
+})
