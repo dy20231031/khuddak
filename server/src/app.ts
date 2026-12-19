@@ -1,0 +1,582 @@
+import { createServer } from 'node:http'
+import type { IncomingMessage, Server, ServerResponse } from 'node:http'
+import { randomUUID } from 'node:crypto'
+import { readFileSync, unlinkSync, writeFileSync } from 'node:fs'
+import { join } from 'node:path'
+import {
+  DuplicateVoucherError,
+  SqliteStore,
+  type ImageMeta,
+  type ReceiptFilters,
+  type ReceiptRecord,
+} from './store.ts'
+import {
+  ValidationError,
+  normalizeBusinessNo,
+  normalizeEmployeeNo,
+  parseMonth,
+  validateErpRow,
+  validateReceiptInput,
+  validateReceiptPatch,
+  type ErpVoucherDraft,
+} from './domain.ts'
+import { createSyntheticLookup, type LookupCatalog } from './lookup.ts'
+import { parseMultipart, readBody, type MultipartFile } from './multipart.ts'
+import { buildXlsx, type CellValue, type SheetSpec } from './xlsx.ts'
+
+export type AppOptions = {
+  dataDir: string
+  lookup?: LookupCatalog
+}
+
+type Aggregate = {
+  count: number
+  totalAmount: number
+  expenseAmount: number
+  missingTotalCount: number
+  missingExpenseCount: number
+}
+
+type EmployeeAggregate = Aggregate & {
+  employeeNo: string
+  employeeNormalized: string
+  employeeName: string
+  department: string
+}
+
+type DepartmentAggregate = Aggregate & {
+  department: string
+}
+
+type Summary = {
+  filters: ReceiptFilters
+  total: Omit<Aggregate, 'count'> & { receiptCount: number }
+  byEmployee: EmployeeAggregate[]
+  byDepartment: DepartmentAggregate[]
+}
+
+const JSON_LIMIT = 1024 * 1024
+const MULTIPART_LIMIT = 6 * 1024 * 1024
+const IMAGE_LIMIT = 5 * 1024 * 1024
+
+const allowedImages: Record<string, { extension: string; matches: (data: Buffer) => boolean }> = {
+  'image/png': {
+    extension: 'png',
+    matches: (data) => data.length >= 8 && data.subarray(0, 8).equals(Buffer.from([137, 80, 78, 71, 13, 10, 26, 10])),
+  },
+  'image/jpeg': {
+    extension: 'jpg',
+    matches: (data) => data.length >= 3 && data[0] === 0xff && data[1] === 0xd8 && data[2] === 0xff,
+  },
+  'image/webp': {
+    extension: 'webp',
+    matches: (data) =>
+      data.length >= 12 &&
+      data.subarray(0, 4).toString('ascii') === 'RIFF' &&
+      data.subarray(8, 12).toString('ascii') === 'WEBP',
+  },
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
+
+function baseHeaders(): Record<string, string> {
+  return {
+    'X-Content-Type-Options': 'nosniff',
+    'Cache-Control': 'no-store',
+  }
+}
+
+function sendJson(
+  response: ServerResponse,
+  status: number,
+  payload: unknown,
+  extraHeaders: Record<string, string> = {},
+) {
+  const body = Buffer.from(JSON.stringify(payload), 'utf8')
+  response.writeHead(status, {
+    ...baseHeaders(),
+    'Content-Type': 'application/json; charset=utf-8',
+    'Content-Length': body.length,
+    ...extraHeaders,
+  })
+  response.end(body)
+}
+
+function sendError(response: ServerResponse, error: unknown) {
+  if (error instanceof ValidationError) {
+    sendJson(response, error.status, {
+      error: { code: error.code, message: error.message, ...(error.details === undefined ? {} : { details: error.details }) },
+    })
+    return
+  }
+  if (error instanceof DuplicateVoucherError) {
+    sendJson(response, 409, {
+      error: { code: 'DUPLICATE_VOUCHER_ID', message: error.message, details: { voucherId: error.voucherId } },
+    })
+    return
+  }
+  console.error(error)
+  sendJson(response, 500, { error: { code: 'INTERNAL_ERROR', message: '서버 내부 오류가 발생했습니다.' } })
+}
+
+async function readJson(request: IncomingMessage): Promise<unknown> {
+  const contentType = String(request.headers['content-type'] ?? '').toLowerCase()
+  if (!contentType.startsWith('application/json')) {
+    throw new ValidationError(415, 'UNSUPPORTED_CONTENT_TYPE', 'application/json 요청이 필요합니다.')
+  }
+  const body = await readBody(request, JSON_LIMIT)
+  try {
+    return JSON.parse(body.toString('utf8'))
+  } catch {
+    throw new ValidationError(400, 'INVALID_JSON', 'JSON 본문을 해석할 수 없습니다.')
+  }
+}
+
+function parseFilters(searchParams: URLSearchParams): ReceiptFilters {
+  const month = parseMonth(searchParams.get('month'))
+  const employeeRaw = (searchParams.get('employeeNo') ?? '').trim()
+  const departmentRaw = (searchParams.get('department') ?? '').trim()
+  return {
+    month,
+    employeeNo: employeeRaw ? normalizeEmployeeNo(employeeRaw) : null,
+    department: departmentRaw || null,
+  }
+}
+
+function emptyAggregate(): Aggregate {
+  return { count: 0, totalAmount: 0, expenseAmount: 0, missingTotalCount: 0, missingExpenseCount: 0 }
+}
+
+function addReceipt(aggregate: Aggregate, receipt: ReceiptRecord) {
+  aggregate.count += 1
+  if (receipt.total === null) aggregate.missingTotalCount += 1
+  else aggregate.totalAmount += receipt.total
+  if (receipt.expenseAmount === null) aggregate.missingExpenseCount += 1
+  else aggregate.expenseAmount += receipt.expenseAmount
+}
+
+function summarize(receipts: ReceiptRecord[], filters: ReceiptFilters): Summary {
+  const total = emptyAggregate()
+  const employees = new Map<string, EmployeeAggregate>()
+  const departments = new Map<string, DepartmentAggregate>()
+
+  for (const receipt of receipts) {
+    addReceipt(total, receipt)
+    let employee = employees.get(receipt.employeeNormalized)
+    if (!employee) {
+      employee = {
+        ...emptyAggregate(),
+        employeeNo: receipt.employeeNo,
+        employeeNormalized: receipt.employeeNormalized,
+        employeeName: receipt.employeeName,
+        department: receipt.department,
+      }
+      employees.set(receipt.employeeNormalized, employee)
+    }
+    addReceipt(employee, receipt)
+
+    let department = departments.get(receipt.department)
+    if (!department) {
+      department = { ...emptyAggregate(), department: receipt.department }
+      departments.set(receipt.department, department)
+    }
+    addReceipt(department, receipt)
+  }
+
+  return {
+    filters,
+    total: {
+      receiptCount: total.count,
+      totalAmount: total.totalAmount,
+      expenseAmount: total.expenseAmount,
+      missingTotalCount: total.missingTotalCount,
+      missingExpenseCount: total.missingExpenseCount,
+    },
+    byEmployee: [...employees.values()].sort((left, right) => left.employeeNo.localeCompare(right.employeeNo)),
+    byDepartment: [...departments.values()].sort((left, right) => left.department.localeCompare(right.department)),
+  }
+}
+
+function validateImage(file: MultipartFile): { mime: string; extension: string; originalName: string; data: Buffer } {
+  const mime = file.contentType.split(';')[0].trim().toLowerCase()
+  const rule = allowedImages[mime]
+  if (!rule) {
+    throw new ValidationError(415, 'UNSUPPORTED_IMAGE', 'PNG, JPEG, WebP 이미지만 등록할 수 있습니다.')
+  }
+  if (file.data.length === 0 || file.data.length > IMAGE_LIMIT) {
+    throw new ValidationError(422, 'INVALID_IMAGE_SIZE', '이미지는 1바이트 이상 5MiB 이하여야 합니다.')
+  }
+  if (!rule.matches(file.data)) {
+    throw new ValidationError(422, 'IMAGE_SIGNATURE_MISMATCH', '파일 내용이 이미지 형식과 일치하지 않습니다.')
+  }
+  return {
+    mime,
+    extension: rule.extension,
+    originalName: file.filename || `receipt.${rule.extension}`,
+    data: file.data,
+  }
+}
+
+function summaryRows(summary: Summary): CellValue[][] {
+  const header: CellValue[] = [
+    '구분',
+    '건수',
+    '사번',
+    '사원명',
+    '부서',
+    '총액',
+    '비용처리 금액',
+    '총액 미인식 건수',
+    '비용처리 미인식 건수',
+  ]
+  const rows: CellValue[][] = [
+    header,
+    [
+      '전체',
+      summary.total.receiptCount,
+      '',
+      '',
+      '',
+      summary.total.totalAmount,
+      summary.total.expenseAmount,
+      summary.total.missingTotalCount,
+      summary.total.missingExpenseCount,
+    ],
+  ]
+  for (const employee of summary.byEmployee) {
+    rows.push([
+      '개인',
+      employee.count,
+      employee.employeeNo,
+      employee.employeeName,
+      employee.department,
+      employee.totalAmount,
+      employee.expenseAmount,
+      employee.missingTotalCount,
+      employee.missingExpenseCount,
+    ])
+  }
+  for (const department of summary.byDepartment) {
+    rows.push([
+      '부서',
+      department.count,
+      '',
+      '',
+      department.department,
+      department.totalAmount,
+      department.expenseAmount,
+      department.missingTotalCount,
+      department.missingExpenseCount,
+    ])
+  }
+  return rows
+}
+
+function receiptRows(receipts: ReceiptRecord[]): CellValue[][] {
+  const header: CellValue[] = [
+    '영수증ID',
+    '승인일',
+    '가맹점명',
+    '사업자번호',
+    '승인번호',
+    '총액',
+    '과세 공급가액',
+    '면세 금액',
+    '부가세',
+    '비용처리 금액',
+    '사번',
+    '사원명',
+    '부서',
+    '프로젝트ID',
+    '동반인원',
+    '계정과목',
+    '세부계정',
+    '이미지파일',
+  ]
+  return [
+    header,
+    ...receipts.map((receipt): CellValue[] => [
+      receipt.id,
+      receipt.paidOn,
+      receipt.merchantName,
+      receipt.businessNo,
+      receipt.approvalNo,
+      receipt.total,
+      receipt.taxableSupply,
+      receipt.exempt,
+      receipt.vat,
+      receipt.expenseAmount,
+      receipt.employeeNo,
+      receipt.employeeName,
+      receipt.department,
+      receipt.projectId,
+      receipt.totalCompanions,
+      receipt.purposeAccount,
+      receipt.purposeSubAccount,
+      receipt.image?.originalName ?? null,
+    ]),
+  ]
+}
+
+export function createApp(options: AppOptions) {
+  const lookup = options.lookup ?? createSyntheticLookup()
+  const store = new SqliteStore(options.dataDir)
+  let listening = false
+
+  async function handle(request: IncomingMessage, response: ServerResponse) {
+    const method = request.method ?? 'GET'
+    const url = new URL(request.url ?? '/', 'http://localhost')
+    const path = url.pathname
+
+    if (method === 'GET' && path === '/api/health') {
+      sendJson(response, 200, {
+        status: 'ok',
+        persistence: 'sqlite',
+        apiVersion: '1',
+        dataSource: 'synthetic',
+        externalIntegrations: {
+          organization: 'synthetic-fixture',
+          projects: 'synthetic-fixture',
+          erp: 'json-import',
+        },
+      })
+      return
+    }
+
+    if (method === 'GET' && path === '/api/lookups/employees') {
+      sendJson(response, 200, { items: lookup.listEmployees(url.searchParams.get('q') ?? undefined) })
+      return
+    }
+
+    if (method === 'GET' && path === '/api/lookups/projects') {
+      sendJson(response, 200, { items: lookup.listProjects(url.searchParams.get('q') ?? undefined) })
+      return
+    }
+
+    if (method === 'GET' && path === '/api/lookups/accounts') {
+      sendJson(response, 200, { items: lookup.listAccounts() })
+      return
+    }
+
+    if (method === 'GET' && path === '/api/receipts') {
+      const filters = parseFilters(url.searchParams)
+      const items = store.listReceipts(filters)
+      sendJson(response, 200, { items, count: items.length })
+      return
+    }
+
+    if (method === 'POST' && path === '/api/receipts') {
+      const contentType = String(request.headers['content-type'] ?? '').toLowerCase()
+      let metadata: unknown
+      let image: { mime: string; extension: string; originalName: string; data: Buffer } | null = null
+      if (contentType.startsWith('multipart/form-data')) {
+        const body = await readBody(request, MULTIPART_LIMIT)
+        const multipart = parseMultipart(body, String(request.headers['content-type'] ?? ''))
+        if (!multipart.fields.metadata) {
+          throw new ValidationError(400, 'MISSING_METADATA', 'multipart의 metadata 필드가 필요합니다.')
+        }
+        try {
+          metadata = JSON.parse(multipart.fields.metadata)
+        } catch {
+          throw new ValidationError(400, 'INVALID_JSON', 'metadata 필드의 JSON을 해석할 수 없습니다.')
+        }
+        const uploaded = multipart.files.image
+        if (uploaded) image = validateImage(uploaded)
+      } else if (contentType.startsWith('application/json')) {
+        metadata = await readJson(request)
+      } else {
+        throw new ValidationError(415, 'UNSUPPORTED_CONTENT_TYPE', 'application/json 또는 multipart/form-data 요청이 필요합니다.')
+      }
+
+      const draft = validateReceiptInput(metadata, lookup)
+      const id = randomUUID()
+      let imageMeta: ImageMeta | null = null
+      let imagePath: string | null = null
+      if (image) {
+        imageMeta = {
+          fileName: `${id}.${image.extension}`,
+          originalName: image.originalName,
+          mime: image.mime,
+          size: image.data.length,
+        }
+        imagePath = join(store.uploadsDir, imageMeta.fileName)
+        writeFileSync(imagePath, image.data, { flag: 'wx' })
+      }
+      try {
+        const receipt = store.createReceipt(id, draft, imageMeta)
+        sendJson(response, 201, { receipt })
+      } catch (error) {
+        if (imagePath) {
+          try {
+            unlinkSync(imagePath)
+          } catch {
+            // Preserve the original write failure; a stale orphan is safer than deleting another file.
+          }
+        }
+        throw error
+      }
+      return
+    }
+
+    const imageMatch = path.match(/^\/api\/receipts\/([^/]+)\/image$/)
+    if (method === 'GET' && imageMatch) {
+      const image = store.getReceiptImage(imageMatch[1])
+      if (!image) {
+        throw new ValidationError(404, 'NOT_FOUND', '영수증 이미지를 찾을 수 없습니다.')
+      }
+      let data: Buffer
+      try {
+        data = readFileSync(join(store.uploadsDir, image.fileName))
+      } catch {
+        throw new ValidationError(404, 'IMAGE_NOT_FOUND', '저장된 이미지 파일을 찾을 수 없습니다.')
+      }
+      response.writeHead(200, {
+        ...baseHeaders(),
+        'Content-Type': image.mime,
+        'Content-Length': data.length,
+        'Content-Disposition': `inline; filename="${image.fileName}"`,
+      })
+      response.end(data)
+      return
+    }
+
+    const receiptMatch = path.match(/^\/api\/receipts\/([^/]+)$/)
+    if (receiptMatch) {
+      const id = receiptMatch[1]
+      if (method === 'GET') {
+        const receipt = store.getReceipt(id)
+        if (!receipt) throw new ValidationError(404, 'NOT_FOUND', '영수증을 찾을 수 없습니다.')
+        sendJson(response, 200, { receipt })
+        return
+      }
+      if (method === 'PATCH') {
+        const current = store.getReceipt(id)
+        if (!current) throw new ValidationError(404, 'NOT_FOUND', '영수증을 찾을 수 없습니다.')
+        const patch = await readJson(request)
+        const draft = validateReceiptPatch(patch, current, lookup)
+        const receipt = store.updateReceipt(id, draft)
+        sendJson(response, 200, { receipt })
+        return
+      }
+      if (method === 'DELETE') {
+        const deleted = store.deleteReceipt(id)
+        if (!deleted.found) {
+          throw new ValidationError(404, 'NOT_FOUND', '영수증을 찾을 수 없습니다.')
+        }
+        if (deleted.imageFile) {
+          try {
+            unlinkSync(join(store.uploadsDir, deleted.imageFile))
+          } catch {
+            // The DB deletion succeeded; an already absent file does not change that result.
+          }
+        }
+        response.writeHead(204, baseHeaders())
+        response.end()
+        return
+      }
+    }
+
+    if (method === 'GET' && path === '/api/summary') {
+      const filters = parseFilters(url.searchParams)
+      const items = store.listReceipts(filters)
+      sendJson(response, 200, summarize(items, filters))
+      return
+    }
+
+    if (method === 'POST' && path === '/api/erp/import') {
+      const payload = await readJson(request)
+      if (!isRecord(payload) || !Array.isArray(payload.rows)) {
+        throw new ValidationError(422, 'INVALID_ERP_IMPORT', 'rows 배열이 필요합니다.')
+      }
+      const rows: ErpVoucherDraft[] = payload.rows.map((row, index) => validateErpRow(row, index))
+      const imported = store.importErp(rows)
+      sendJson(response, 201, { imported })
+      return
+    }
+
+    if (method === 'GET' && path === '/api/erp/candidates') {
+      const approvalNo = url.searchParams.get('approvalNo') ?? ''
+      const query = validateErpRow({
+        voucherId: 'query-validation-only',
+        businessNo: url.searchParams.get('businessNo') ?? '',
+        paidOn: url.searchParams.get('paidOn') ?? '',
+        approvalNo,
+        total: null,
+        taxableSupply: null,
+        exempt: null,
+        vat: null,
+      })
+      const items = store.findErpCandidates(query.businessNoNormalized, query.paidOn, query.approvalNo)
+      sendJson(response, 200, { items, count: items.length })
+      return
+    }
+
+    if (method === 'GET' && path === '/api/exports/receipts.xlsx') {
+      const filters = parseFilters(url.searchParams)
+      const receipts = store.listReceipts(filters)
+      const summary = summarize(receipts, filters)
+      const sheets: SheetSpec[] = [
+        { name: '요약', rows: summaryRows(summary) },
+        { name: '영수증', rows: receiptRows(receipts) },
+      ]
+      const workbook = buildXlsx(sheets)
+      const label = filters.month ?? 'all'
+      response.writeHead(200, {
+        ...baseHeaders(),
+        'Content-Type': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+        'Content-Length': workbook.length,
+        'Content-Disposition': `attachment; filename="receipts-${label}.xlsx"`,
+      })
+      response.end(workbook)
+      return
+    }
+
+    throw new ValidationError(404, 'NOT_FOUND', '요청한 경로를 찾을 수 없습니다.')
+  }
+
+  const server: Server = createServer((request, response) => {
+    void handle(request, response).catch((error) => {
+      if (response.headersSent) {
+        response.destroy()
+        return
+      }
+      sendError(response, error)
+    })
+  })
+  server.keepAliveTimeout = 65_000
+  server.headersTimeout = 66_000
+
+  return {
+    server,
+    store,
+    async listen(port = 0, host = '127.0.0.1'): Promise<number> {
+      await new Promise<void>((resolve, reject) => {
+        const onError = (error: Error) => reject(error)
+        server.once('error', onError)
+        server.listen(port, host, () => {
+          server.off('error', onError)
+          listening = true
+          resolve()
+        })
+      })
+      const address = server.address()
+      if (!address || typeof address === 'string') throw new Error('Unexpected server address')
+      return address.port
+    },
+    get port(): number {
+      const address = server.address()
+      return address && typeof address !== 'string' ? address.port : 0
+    },
+    async close() {
+      if (listening) {
+        await new Promise<void>((resolve, reject) => {
+          server.close((error) => (error ? reject(error) : resolve()))
+        })
+        listening = false
+      }
+      store.close()
+    },
+  }
+}
