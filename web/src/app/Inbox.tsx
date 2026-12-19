@@ -1,6 +1,8 @@
 import {useEffect,useRef,useState} from 'react'
 import {api,post,reason,stateNames,stateName,won,type Account,type Project,type Receipt,type Workflow} from './api'
 import {Alert,Flag,Icon,Month} from './common'
+import {WorkflowLog} from './WorkflowLog'
+import {OriginalViewer} from './OriginalViewer'
 
 export function Inbox({month,setMonth}:{month:string;setMonth:(value:string)=>void}){
   const [records,setRecords]=useState<Receipt[]>([])
@@ -96,7 +98,7 @@ export function Inbox({month,setMonth}:{month:string;setMonth:(value:string)=>vo
             ['프로젝트',lookups.projects.find(p=>p.id===row.projectId)?.name??row.projectId]
           ].map(([title,value])=><div key={title}><dt>{title}</dt><dd>{value??'미선택'}</dd></div>)}
         </dl>
-        {row.image&&<details key={row.id}><summary>첨부 사진 보기</summary><img className="inbox-photo" alt="사원 제출 사진" loading="lazy" src={row.image.url}/></details>}
+        {row.image&&<details key={row.id}><summary>첨부 사진 보기</summary><OriginalViewer src={row.image.url} title={row.merchantName+' · '+row.paidOn}/><img className="inbox-photo" alt="사원 제출 사진" loading="lazy" src={row.image.url}/></details>}
         {state==='returned'?<><Alert>보완 요청 · {row.workflow?.reason}</Alert><small>사원이 다시 제출하면 승인할 수 있습니다.</small></>:<>
           <label>보완 사유<textarea value={note} maxLength={300} placeholder="사원이 수정할 내용만 적어 주세요." onChange={e=>{
             if(!note)keep(row.workflow?.version)
@@ -105,12 +107,12 @@ export function Inbox({month,setMonth}:{month:string;setMonth:(value:string)=>vo
           }}/></label>
           {version&&version!==row.workflow?.version&&<Alert>입력 중에 사원이 내역을 변경했습니다. 최신 금액과 사유를 다시 확인하세요.</Alert>}
           <div className="actions between">
-            <button className="btn" disabled={busy||!note.trim()} onClick={()=>act('return')}>보완 요청 보내기</button>
+            <button className="btn" disabled={busy||!note.trim()||!!version&&version!==row.workflow?.version} onClick={()=>act('return')}>보완 요청 보내기</button>
             {version&&version!==row.workflow?.version&&<button className="btn" onClick={()=>keep(row.workflow?.version)}>변경 내역 확인</button>}
             {state==='submitted'&&<button className="btn primary" disabled={busy||!!note.trim()} onClick={()=>act('approve')}><Icon name="check"/>영수증 승인</button>}
           </div>
         </>}
-        {row.workflow?.updatedAt&&<small>최종 변경 · {new Date(row.workflow.updatedAt).toLocaleString('ko-KR')}</small>}
+        <WorkflowLog receipt={row}/>
       </section>
     </div>}
   </section>

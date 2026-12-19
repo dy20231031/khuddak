@@ -17,6 +17,8 @@ export type Scan = Evidence & {
   voucherNo?: string|null
   location: string
   preview?: string
+  position?: number
+  originalFile?: File
   snippets?: Partial<Record<'total'|'taxableSupply'|'exempt'|'vat',string>>
   file?: string
   fingerprint?: string

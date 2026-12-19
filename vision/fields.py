@@ -58,16 +58,16 @@ CARD = re.compile(r'(카드번호|회원번호|소유자|카드소지|소지자|
 KEYS = ('total', 'taxableSupply', 'exempt', 'vat')
 AMOUNT = re.compile(r'(?<![\d.,\-])(?:\d{1,3}(?:[,.\s]\d{3}){1,3}|\d{1,9})(?![\d.,\-])')
 LABELS = [
-    ('exempt', r'(?:부가세)?(?:비과세|면세|불과세)(?:품목|상품|물품|대상)?(?:금액|가액|합계|액|물품가)?$'),
-    ('taxableSupply', r'(?:과세(?:대상|상품|물품|물건)?(?:공급가액|공급금액|금액|가액|합계|상품가|액|매출|물품가)|공급가액|공급금액|과표금액|과세표준|세전금액|과세가|공급가|과세)$'),
-    ('vat', r'(?:부가가치세|부가세액|부가세|부가가치세액|부과세|세액|VAT|TAX)$'),
-    ('total', r'(?:총결제금액|승인금액|결제금액|지불금액|결제합계|결제액|청구금액|판매금액|합계금액|총금액|총액|받을금액|총합계|최종금액|총지불액|합계|카드결제|GRANDTOTAL|TOTAL)$'),
+    ('exempt', r'(?:비과세|면세|불과세)(?:품목|상품|물품|대상|품|공급|매출)?(?:금액|가액|합계|액|가)?$'),
+    ('taxableSupply', r'(?:과세(?:대상|상품|물품|물건|매출)?(?:공급가액|공급금액|금액|가액|합계|상품가|액|매출|물품가)|공급가액|공급금액|과표금액|과세표준|세전금액|과세가|공급가|과세|부가세제외금액)$'),
+    ('vat', r'(?:부가가치세|부가세액|부가세|부가가치세액|부과세|세액|VAT|TAX)(?:합계|금액|AMOUNT)?$'),
+    ('total', r'(?:총결제금액|승인금액|결제금액|지불금액|결제합계|결제액|청구금액|판매금액|합계금액|총금액|총액|받을금액|총합계|최종금액|총지불액|합계|카드결제|GRANDTOTAL|TOTAL|승인액|결제대금)$'),
 ]
 
 
 def money(text):
     raw = normalize("NFKC", text).strip()
-    if re.search(r'\d\s*[-/]\s*\d|[*×]\d{3,}|[−-]\s*\d', raw):
+    if re.search(r'\d\s*[-/]\s*\d|[*×]\d{3,}|[−-]\s*\d|\d\s*원?\s*[−-]$', raw):
         return None
     matches = list(AMOUNT.finditer(raw))
     if not matches:
@@ -106,21 +106,79 @@ def business(text):
     return None
 
 
+# Only take text after a merchant label or a distinctive business heading.
+# A neighboring name on a cardholder/representative row is never a fallback.
+MERCHANT = re.compile(
+    r'^[\[(【]?\s*(?:상\s*호(?:\s*명)?|가\s*맹\s*점(?:\s*명)?|매\s*장\s*명|'
+    r'지?\s*점\s*명|거래처(?:명)?|판매점(?:명)?|업체명|점포명|사업장명|법인명)'
+    r'\s*[\])】]?\s*[:：]?\s*')
+CONTACT = re.compile(
+    r'대표(?:자)?|사업자(?:등록)?(?:번호)?|소재지|주소|연락처|(?:전화|휴대폰)(?:번호)?|'
+    r'(?<![A-Z])(?:TEL|FAX)\.?\s*[:(0-9 ]|(?<!\d)\d{2,4}[\s)-]\d{3,4}[- ]\d{4}(?!\d)', re.I)
+HEADING = re.compile(
+    r'(?:점|마트|주유소|식당|상사|문구|카페|커피|상점|호텔|편의점|약국|스토어|베이커리|'
+    r'음식점|세탁소|서비스|주식회사)$|^(?:주식회사|유한회사|\(주\)|\(유\))\s*.{2,}')
+NOT_MERCHANT = re.compile(
+    r'주소|소재지|대표|사업자|영수증|전화|연락처|고객|명의|매출표|전표|메모|안내|휴대폰|'
+    r'(?:^|[^A-Z])(?:TEL|FAX)(?:[^A-Z]|$)|RECEIPT|CUSTOMER|CREDIT|CARD|ORDER|PAYMENT|'
+    r'번호|카드|금액|결제|개인|담당자|주문자|직원명|사원명|서명|회원|성명|소지자|판매원|승인|'
+    r'특별시|광역시|[가-힣]+(?:시|도)[가-힣]{1,6}(?:시|구|군)[가-힣]{1,8}(?:동|읍|면|로|길)|'
+    r'[가-힣]+(?:로|길|번지|대로|동|읍|면)\d|\d+(?:층|호|번지)|\d{4}')
+
+
 def store_name(text, near_top):
-    normalized = normalize("NFKC", text).strip(' :-*[]')
-    label = compact(normalized)
-    if CARD.search(label) or re.search(r'주소|대표|사업자|영수증|전화|연락처|객명|명의|매출표|메모|안내|TEL|휴대폰|결제수단', label):
+    normalized = normalize("NFKC", text).strip(" :-*")
+    label = MERCHANT.match(normalized)
+    body = normalized[label.end():] if label else normalized
+    value = CONTACT.split(body, 1)[0].strip(" :-|/[]")
+    if not label and (not near_top or not HEADING.search(value)):
         return None
-    m = re.match(r'^(?:상\s*호(?:\s*명)?|가맹점(?:\s*명)?|매장명|거래처|판매점|업체명|점포명)\s*[:：]?\s*(.{2,40})$', normalized)
-    if m:
-        value = m[1].strip()
-    elif near_top and re.search(r'(?:점|마트|주유소|식당|상사|문구|카페|커피|상점|호텔|편의점|약국|스토어|베이커리|음식점|세탁소|서비스|주식회사)$', normalized):
-        value = normalized
-    else:
+    key = compact(value)
+    if not (2 <= len(key) <= 40) or len(value) > 40 or not re.search('[가-힣a-zA-Z]', value):
         return None
-    if not re.search('[가-힣a-zA-Z]', value) or re.search(r'\d{4}|[*@]|번호|대표|카드|금액|주소|결제|개인|고객', value):
+    if (CARD.search(key) or NOT_MERCHANT.search(key) or re.search(r'[*@#]|https?://', value, re.I)
+            or key in ('가맹점', '판매점', '지점', '본점', '상호', '상호명', '매장명', '점명', '업체명', '주식회사')):
         return None
-    return value[:40]
+    return value
+
+
+def merchant_name(rows):
+    anchors = [i for i, row in enumerate(rows[:9])
+               if business(row_text(row)) or any(business(w.text) for w in row)]
+    headings = []
+    typical = median(word.height for row in rows for word in row) if rows else 0
+    for i, row in enumerate(rows):
+        text = row_text(row)
+        if MERCHANT.match(normalize("NFKC", text)):
+            # Receipt numbers are often printed in a separate column on this line.
+            value = store_name(row[0].text, False)
+            if value and row[0].score >= .8:
+                return value
+            if len(row) > 1 and min(w.score for w in row[:2]) >= .8:
+                value = store_name(text, False)
+                if value:
+                    return value
+            continue
+        if i >= min(9, len(rows) // 2 + 1):
+            continue
+        key = compact(text)
+        if CARD.search(key) or re.search('대표|소재지|주소|담당자|회원|고객|소지자|카드|판매원', key):
+            continue
+        distance = min((abs(a-i) for a in anchors), default=99)
+        value = store_name(row[0].text, True) or store_name(text, True)
+        if value and row[0].score >= .8:
+            headings.append((0 if distance <= 3 else 1, i, value))
+        # A large, isolated wordmark is weaker evidence than a shop label or legal name.
+        if i < 2 and any(0 < a-i <= 4 for a in anchors):
+            title = [w for w in row if w.height >= typical * 1.35 and w.score >= .9]
+            if not title or max(w.height for w in title) < typical * 1.8:
+                continue
+            value = row_text(title)
+            if (re.fullmatch(r'[A-Za-z][A-Za-z -]{3,23}', value)
+                    and not NOT_MERCHANT.search(compact(value))
+                    and not re.search(r'COPY|SALES|SHOP|INVOICE|WELCOME|THANK|TAX|VISA|MASTER|STORE|STAFF|HOLDER', value, re.I)):
+                headings.append((2, i, value))
+    return min(headings)[2] if headings else None
 
 
 def locate_city(text):
@@ -163,13 +221,50 @@ def recover_labels(image, words, read_line):
     return [*words, *labels]
 
 
+def amount_label(label):
+    # A blank amount, a standalone “금액” or a few unreadable glyphs carry no tax meaning.
+    label = label.removesuffix('원')
+    if re.search('할인(?:합계|금액|액|총액)|적립|취소|잔액|포인트|거스름|소계|SUBTOTAL|부가세포함', label):
+        return None
+    for field, pattern in LABELS:
+        if re.search(pattern, label):
+            return field
+    if label in ('계', '합', '총계', '결제합', '신용카드', '일시불'):
+        return 'total'
+    if label in ('부가셰', '부가새', '부가새액', '부가', '가세', '부가세금'):
+        return 'vat'
+    return None
+
+
+def overlapping_label(words):
+    """Handle two OCR boxes on the same printed label. Never infer a number."""
+    if len(words) != 2:
+        return None
+    best, second = sorted(words, key=lambda w: w.score, reverse=True)
+    width = min(best.right, second.right) - max(best.left, second.left)
+    height = min(best.bottom, second.bottom) - max(best.top, second.top)
+    if width < .75 * max(best.right - best.left, second.right - second.left) or height < .5 * min(best.height, second.height):
+        return None
+    label = compact(best.text)
+    # None means distinct columns. An empty label means overlapping, conflicting evidence.
+    if re.search(r'\d|할인|적립|취소|잔액|포인트|거스름', compact(row_text(words))):
+        return ''
+    if compact(second.text) == label:
+        return label
+    if best.score < .95 or best.score - second.score < .1 or amount_label(compact(second.text)):
+        return ''
+    return label if any(re.fullmatch(p, label) for _, p in LABELS) else ''
+
+
 def extract(words):
     values = {k: None for k in ('businessNo', 'merchantName', 'paidOn', 'approvalNo', 'city', *KEYS)}
     amounts = {k: [] for k in KEYS}
     identities = Counter()
     dates = []
     result_rows = lines(words)
-    for index, row in enumerate(result_rows):
+    values['merchantName'] = merchant_name(result_rows)
+    check_label = False
+    for row in result_rows:
         text = row_text(row)
         key = compact(text)
         day = parse_date(text)
@@ -182,17 +277,11 @@ def extract(words):
             city = locate_city(text)
             if city and not values['city']:
                 values['city'] = city
-        if not values['merchantName']:
-            for candidate in [text, *(w.text for w in row)]:
-                name = store_name(candidate, index < min(9, len(result_rows) // 2 + 1))
-                if name:
-                    values['merchantName'] = name
-                    break
         if '카드번호' not in key:
             approval = re.search(r'승인(?:번호|NO)[:： ]*([0-9]{6,10})(?!\d)', key)
             if approval:
                 values['approvalNo'] = approval[1]
-        if CARD.search(key) or re.search('승인번호|수량|상품명|잔액|할인합계|영수증번호|취소금액', key):
+        if CARD.search(key) or re.search('승인번호|수량|상품명|잔액|할인합계|영수증번호|취소금액|포인트|거스름', key):
             continue
         for j, word in reversed(list(enumerate(row))):
             amount = money(word.text)
@@ -200,13 +289,11 @@ def extract(words):
                 continue
             label = re.sub(r'\d+$', '', compact(row_text(row[:j + 1]).removesuffix('원')))
             if j and re.fullmatch(r'[₩￦Ww\d\s.,원]+', word.text):
-                label = compact(row_text(row[:j]))
-            matches = [(k, re.search(pattern, label)) for k, pattern in LABELS]
-            field = next((k for k, hit in matches if hit), None)
-            if not field and label in ('계', '합', '총계', '결제합', '신용카드', '일시불'):
-                field = 'total'
-            if not field and label in ('부가셰', '부가새', '부가새액', '부가', '가세', '부가세금'):
-                field = 'vat'
+                overlap = overlapping_label(row[:j])
+                label = overlap if overlap is not None else compact(row_text(row[:j]))
+                if overlap is not None and compact(row[0].text) != compact(row[1].text):
+                    check_label = True
+            field = amount_label(label)
             if not field:
                 continue
             priority = 3 if field != 'total' or '결제금액' in label or '승인금액' in label else 2
@@ -219,6 +306,8 @@ def extract(words):
         values['paidOn'] = sorted(dates, key=lambda hit: not hit[0])[0][1]
     evidence = {}
     warnings = []
+    if check_label:
+        warnings.append('겹쳐 읽힌 금액 항목이 있습니다. 원본의 항목명을 확인하세요.')
     if len(identities) > 1:
         warnings.append('사업자번호 후보가 여러 개입니다.')
     for field, choices in amounts.items():

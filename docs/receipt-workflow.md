@@ -33,7 +33,7 @@
 
 ## 저장과 검증
 
-`khuddak.sqlite`의 `receipt_workflow`에 영수증 ID와 버전별 이력을 보관한다. 이전 데이터는 최초 실행 때 1번 제출 상태로 이관한다. 조회 API는 현재 버전만 제공한다. 사원이 삭제 가능한 건을 지우면 관련 이력과 첨부도 제거한다. 재무 담당자의 전표 대조 확인 `/api/reviews`는 별도 기능이다. 대조 결과를 확인해도 사원 영수증을 자동 승인하지 않는다.
+`khuddak.sqlite`의 `receipt_workflow`에 영수증 ID와 버전별 이력을 보관한다. 이전 데이터는 최초 실행 때 1번 제출 상태로 이관한다. 사원 본인과 관리자는 영수증 상세에서 ‘제출·검수 이력’을 열 수 있다. `GET /api/receipts/{id}/workflow`는 상태·사유·시각·버전만 오름차순으로 제공한다. 다른 사원에게는 존재 여부도 알리지 않는다. 사원이 삭제 가능한 건을 지우면 관련 이력과 첨부도 제거한다. 재무 담당자의 전표 대조 확인 `/api/reviews`는 별도 기능이다. 대조 결과를 확인해도 사원 영수증을 자동 승인하지 않는다.
 
 ```powershell
 node --disable-warning=ExperimentalWarning --test test/workflow.test.mjs test/access.test.mjs

@@ -45,6 +45,20 @@ async function setup(t){
   return {call,login,navigate,restart:async()=>{await app.close();await start()}}
 }
 
+test('복합 증빙의 원본 확인은 인증된 관리자에게만 허용한다',async t=>{
+  const {call,login}=await setup(t)
+  const admin=await login(),employee=await login('1001')
+  const file={method:'POST',body:Buffer.from('synthetic')}
+  const url='/preview?format=pdf&position=1'
+  assert.equal((await call('/api'+url,file)).status,401)
+  assert.equal((await employee(url,file)).status,403)
+  assert.equal((await admin(url)).status,405)
+  assert.equal((await admin('/preview?format=png&position=1',file)).status,415)
+  for(const value of ['01','0','-1','1.5','101','1e1','']){
+    assert.equal((await admin('/preview?format=pdf&position='+value,file)).status,422)
+  }
+})
+
 test('비로그인·위조한 관리자 권한·다른 출처·로그아웃을 서버에서 거절한다',async t=>{
   const {call,login,navigate}=await setup(t)
   assert.equal(await navigate('/api/session'),403)
