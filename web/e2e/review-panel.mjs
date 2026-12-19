@@ -306,6 +306,9 @@ try{
     ok(a.notes.includes('검토 이력만 남기며 ERP에 직접 쓰지 않습니다.'),'ERP 미기록 안내 문구')
     ok(a.text.includes('과세 공급가액 권장값 10,000원'),'수정 권장값 표시')
     ok(ra['과세 공급가액'].erp==='15,000원','ERP 값은 영수증 값으로 덮어쓰지 않음')
+    const sourcesA=await pc.locator('.review-grid .detail .sources').innerText()
+    ok(sourcesA.includes('비용 15,000원 · 부가세 1,000원'),'총액·부가세·비용은 같고 과세 공급가액만 다른 ERP 요약')
+    ok(sourcesA.includes(vouchers[0].id),'연결된 ERP 전표번호 표시')
     await shot(pc,'pc-01-mismatch')
 
     // 1-b. 실제 0원(부가세 0/과세 공급가액 0) vs 미확인(null) 구별
