@@ -1,5 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
+import { crc32, inflateRawSync } from 'node:zlib'
 import { withWorkbookAccounts } from '../src/account-catalog.ts'
 import { createSyntheticLookup } from '../src/lookup.ts'
 import { XlsxReadError } from '../src/xlsx-reader.ts'
@@ -18,6 +19,95 @@ function addedAccounts(bytes: Buffer) {
   const baseAccounts = base.listAccounts()
   const accounts = withWorkbookAccounts(base, bytes).listAccounts()
   return accounts.slice(baseAccounts.length)
+}
+
+type ZipEntry = { name: string; data: Buffer }
+
+function readZipEntries(bytes: Buffer): ZipEntry[] {
+  const end = bytes.length - 22
+  assert.equal(bytes.readUInt32LE(end), 0x06054b50, 'ZIP end record must exist')
+  const count = bytes.readUInt16LE(end + 10)
+  let offset = bytes.readUInt32LE(end + 16)
+  const entries: ZipEntry[] = []
+  for (let index = 0; index < count; index += 1) {
+    assert.equal(bytes.readUInt32LE(offset), 0x02014b50)
+    const method = bytes.readUInt16LE(offset + 10)
+    const compressedSize = bytes.readUInt32LE(offset + 20)
+    const nameLength = bytes.readUInt16LE(offset + 28)
+    const extraLength = bytes.readUInt16LE(offset + 30)
+    const commentLength = bytes.readUInt16LE(offset + 32)
+    const localOffset = bytes.readUInt32LE(offset + 42)
+    const name = bytes.subarray(offset + 46, offset + 46 + nameLength).toString('utf8')
+    offset += 46 + nameLength + extraLength + commentLength
+    const localNameLength = bytes.readUInt16LE(localOffset + 26)
+    const localExtraLength = bytes.readUInt16LE(localOffset + 28)
+    const dataOffset = localOffset + 30 + localNameLength + localExtraLength
+    const compressed = bytes.subarray(dataOffset, dataOffset + compressedSize)
+    entries.push({ name, data: method === 0 ? Buffer.from(compressed) : inflateRawSync(compressed) })
+  }
+  return entries
+}
+
+function buildStoredZip(entries: ZipEntry[]): Buffer {
+  const localParts: Buffer[] = []
+  const centralParts: Buffer[] = []
+  let offset = 0
+  for (const entry of entries) {
+    const fileName = Buffer.from(entry.name, 'utf8')
+    const checksum = crc32(entry.data) >>> 0
+    const dosDate = ((2026 - 1980) << 9) | (12 << 5) | 19
+    const local = Buffer.alloc(30)
+    local.writeUInt32LE(0x04034b50, 0)
+    local.writeUInt16LE(20, 4)
+    local.writeUInt16LE(0x0800, 6)
+    local.writeUInt16LE(0, 8)
+    local.writeUInt16LE(0, 10)
+    local.writeUInt16LE(dosDate, 12)
+    local.writeUInt32LE(checksum, 14)
+    local.writeUInt32LE(entry.data.length, 18)
+    local.writeUInt32LE(entry.data.length, 22)
+    local.writeUInt16LE(fileName.length, 26)
+    local.writeUInt16LE(0, 28)
+    const central = Buffer.alloc(46)
+    central.writeUInt32LE(0x02014b50, 0)
+    central.writeUInt16LE(20, 4)
+    central.writeUInt16LE(20, 6)
+    central.writeUInt16LE(0x0800, 8)
+    central.writeUInt16LE(0, 10)
+    central.writeUInt16LE(0, 12)
+    central.writeUInt16LE(dosDate, 14)
+    central.writeUInt32LE(checksum, 16)
+    central.writeUInt32LE(entry.data.length, 20)
+    central.writeUInt32LE(entry.data.length, 24)
+    central.writeUInt16LE(fileName.length, 28)
+    central.writeUInt16LE(0, 30)
+    central.writeUInt16LE(0, 32)
+    central.writeUInt16LE(0, 34)
+    central.writeUInt16LE(0, 36)
+    central.writeUInt32LE(0, 38)
+    central.writeUInt32LE(offset, 42)
+    localParts.push(Buffer.concat([local, fileName, entry.data]))
+    centralParts.push(Buffer.concat([central, fileName]))
+    offset += 30 + fileName.length + entry.data.length
+  }
+  const centralDirectory = Buffer.concat(centralParts)
+  const end = Buffer.alloc(22)
+  end.writeUInt32LE(0x06054b50, 0)
+  end.writeUInt16LE(0, 4)
+  end.writeUInt16LE(0, 6)
+  end.writeUInt16LE(entries.length, 8)
+  end.writeUInt16LE(entries.length, 10)
+  end.writeUInt32LE(centralDirectory.length, 12)
+  end.writeUInt32LE(offset, 16)
+  end.writeUInt16LE(0, 20)
+  return Buffer.concat([...localParts, centralDirectory, end])
+}
+
+/** buildXlsx가 만든 ZIP에서 특정 항목을 빼고 CRC·디렉터리가 유효한 ZIP으로 다시 묶는다. */
+function withoutZipEntry(bytes: Buffer, entryName: string): Buffer {
+  const entries = readZipEntries(bytes)
+  assert.ok(entries.some((entry) => entry.name === entryName), `${entryName} 항목이 있어야 한다`)
+  return buildStoredZip(entries.filter((entry) => entry.name !== entryName))
 }
 
 test('A열이 빈 B-only 행은 직전 계정과목으로 forward-fill 된다', () => {
@@ -242,6 +332,44 @@ test('매핑표가 없거나 헤더만 있으면 base 목록만 반환하고 손
   assert.throws(
     () => withWorkbookAccounts(base, truncated),
     (error: unknown) => error instanceof XlsxReadError,
+  )
+})
+
+test('매핑표가 아닌 시트 XML은 읽지 않고, 매핑 시트 XML을 읽지 못하면 XlsxReadError를 전파한다', () => {
+  const base = createSyntheticLookup()
+  const originalAccounts = base.listAccounts()
+
+  // 매핑표 이름이 아닌 시트만 있고 그 시트 XML이 빠진 XLSX(다른 ZIP 항목과 CRC는 정상).
+  // 매핑표가 없으므로 시트 내용을 읽지 않고 base만 반환해야 한다.
+  const voucherOnly = withoutZipEntry(
+    buildXlsx([{ name: '전표', rows: [HEADER, ['여비교통비', '택시비']] }]),
+    'xl/worksheets/sheet1.xml',
+  )
+  const noMapping = withWorkbookAccounts(base, voucherOnly)
+  assert.deepEqual(noMapping.listAccounts(), originalAccounts)
+  assert.equal(noMapping.hasAccount('SYN-EXP-01', 'SYN-EXP-01-01'), true)
+
+  // 매핑표 시트가 선택됐는데 그 XML이 없으면 손상된 매핑표이므로 오류를 전파한다.
+  const brokenMapping = withoutZipEntry(
+    buildXlsx([{ name: MAPPING_SHEET, rows: [HEADER, ['여비교통비', '택시비']] }]),
+    'xl/worksheets/sheet1.xml',
+  )
+  assert.throws(
+    () => withWorkbookAccounts(base, brokenMapping),
+    (error: unknown) => error instanceof XlsxReadError && error.code === 'INVALID_XLSX',
+  )
+
+  // 매핑표가 아닌 시트의 XML이 없어도 함께 있는 매핑표는 정상적으로 읽는다.
+  const mixed = withoutZipEntry(
+    buildXlsx([
+      { name: '전표', rows: [HEADER, ['전표비용', '전표세목']] },
+      { name: MAPPING_SHEET, rows: [HEADER, ['교육훈련비', '도서구입비']] },
+    ]),
+    'xl/worksheets/sheet1.xml',
+  )
+  assert.deepEqual(
+    addedAccounts(mixed).map((account) => account.account),
+    ['교육훈련비'],
   )
 })
 

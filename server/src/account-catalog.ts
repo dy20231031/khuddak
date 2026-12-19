@@ -33,17 +33,27 @@ function isExcludedAccountName(name: string): boolean {
 }
 
 /**
- * 매핑표가 없으면 readXlsx가 "읽을 수 있는 시트 없음" 오류를 낸다.
- * 정상 XLSX인데 매핑표만 없는 경우와 손상된 XLSX를 구분하기 위해 전체 시트로 한 번 더 확인한다.
- * 손상된 파일이면 이 두 번째 호출의 XlsxReadError가 그대로 전파된다.
+ * readXlsx는 includeSheet가 호출된 시트 수와 그중 선택된 시트 수를 알려주지 않는다.
+ * 대신 필터 콜백에서 센다. 워크북 XML의 시트 목록까지 읽혔다면 seenSheets > 0이고,
+ * 매핑표가 하나도 없으면 matchedSheets === 0인 채로 "읽을 수 있는 시트 없음" 오류가 난다.
+ * 이 경우에만 매핑표 없는 정상 XLSX로 보고 base만 유지한다.
+ * seenSheets === 0(ZIP 손상, workbook.xml·시트 목록 없음)이거나 매핑 시트를 선택했는데
+ * 읽기/파싱에 실패한 경우(matchedSheets > 0)에는 XlsxReadError를 그대로 전파한다.
  */
 function readMappingWorkbook(bytes: Buffer): XlsxWorkbook | null {
+  let seenSheets = 0
+  let matchedSheets = 0
   try {
-    return readXlsx(bytes, isAccountMappingSheetName)
+    return readXlsx(bytes, (name) => {
+      seenSheets += 1
+      const matched = isAccountMappingSheetName(name)
+      if (matched) matchedSheets += 1
+      return matched
+    })
   } catch (error) {
     if (!(error instanceof XlsxReadError)) throw error
-    readXlsx(bytes, () => true)
-    return null
+    if (seenSheets > 0 && matchedSheets === 0) return null
+    throw error
   }
 }
 

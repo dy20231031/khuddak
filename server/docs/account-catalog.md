@@ -23,7 +23,15 @@ export function withWorkbookAccounts(base: LookupCatalog, bytes: Buffer): Lookup
 
 `전표`, `전표 상세` 등은 3번 조건에서 걸러지며, `readXlsx` 단계에서 파싱 자체를 하지 않습니다. 시트가 숨김 상태여도 위 이름 조건을 만족하면 읽습니다.
 
-정상 XLSX이지만 이름 조건에 맞는 시트가 하나도 없으면 `readXlsx`가 "읽을 수 있는 시트 없음" 오류를 내므로, 전체 시트를 한 번 더 읽어 손상된 파일과 구분합니다. 매핑표가 없는 정상 파일은 예외 없이 `base` 계정 목록만 가진 조회 객체를 반환하고, 손상되었거나 ZIP으로 열리지 않는 파일은 `XlsxReadError`를 그대로 전파합니다.
+`readXlsx(bytes, includeSheet)`는 호출 한 번만 사용합니다. 전체 시트를 다시 읽는 두 번째 호출은 하지 않고, 필터 콜백 안에서 `seenSheets`(필터 콜백이 호출된 시트 수, 즉 워크북 XML에서 확인한 시트 수)와 `matchedSheets`(이름 조건에 맞아 선택된 시트 수)를 셉니다. `readXlsx`가 `XlsxReadError`를 던졌을 때 다음과 같이 구분합니다.
+
+| 조건 | 의미 | 처리 |
+| --- | --- | --- |
+| `seenSheets > 0 && matchedSheets === 0` | 워크북 XML의 시트 목록까지는 읽혔고 매핑표 이름에 맞는 시트가 하나도 없어 "읽을 수 있는 시트 없음" 오류가 난 정상 XLSX | 예외 없이 `base` 계정 목록만 가진 조회 객체를 반환 (`null` 취급) |
+| `matchedSheets > 0` | 매핑 시트가 선택됐지만 시트 파일 누락·XML/공유 문자열 오류·행/열 한도 초과 등으로 읽지 못함 | `XlsxReadError`를 그대로 전파 |
+| `seenSheets === 0` | ZIP으로 열리지 않음, `xl/workbook.xml`·시트 목록 없음 등 워크북 구조 자체를 읽지 못함 | `XlsxReadError`를 그대로 전파 |
+
+매핑표가 아닌 시트는 이름 조건에서 걸러져 워크시트 XML을 열지 않으므로, 그 시트의 XML이 빠져 있거나 손상되어 있어도 매핑표가 없으면 결과에 영향을 주지 않습니다. 다만 ZIP 컨테이너 자체의 손상(잘못된 로컬 헤더·압축 해제 실패·CRC 불일치 등)은 시트를 고르기 전에 검사되므로 `seenSheets === 0`으로 남아 항상 `XlsxReadError`로 전파됩니다.
 
 ## 매핑표 구조와 읽기 규칙
 
@@ -62,7 +70,7 @@ id는 모두 이름에서만 파생되므로 같은 워크북 바이트를 다�
 
 ## 테스트
 
-`server/test/account-catalog.test.ts`가 `buildXlsx`로 합성 XLSX를 만들어 forward-fill, 같은 세목명의 다른 계정 소속, 중복·빈 행·숫자 셀, 부가세·미지급금 제외, 제외 시트 무시, `base` 위임·불변성, id 안정성, 매핑표 없음/헤더만 있음/손상 파일, 실제 개발용 파일과 같은 80행 분포(계정 6·세목 60)를 검증합니다.
+`server/test/account-catalog.test.ts`가 `buildXlsx`로 합성 XLSX를 만들어 forward-fill, 같은 세목명의 다른 계정 소속, 중복·빈 행·숫자 셀, 부가세·미지급금 제외, 제외 시트 무시, `base` 위임·불변성, id 안정성, 매핑표 없음/헤더만 있음/손상 파일, 매핑표가 아닌 시트 XML 누락 시 `base` 반환과 매핑 시트 XML 누락 시 `XlsxReadError` 전파, 실제 개발용 파일과 같은 80행 분포(계정 6·세목 60)를 검증합니다.
 
 ```powershell
 cd server
