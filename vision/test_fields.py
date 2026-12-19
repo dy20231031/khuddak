@@ -10,6 +10,20 @@ def parse(*rows):
 
 
 class MerchantLabels(unittest.TestCase):
+    def test_seller_labels_and_order_location(self):
+        for label in ('판매자 상호', '판매처 상호명', '공급자상호', '가맹점 상호', '사업자명', '상점명'):
+            with self.subTest(label=label):
+                self.assertEqual(parse((label, '합성(주)'))['merchantName'], '합성(주)')
+        self.assertEqual(parse(('주문 매장: 예시상회',))['merchantName'], '예시상회')
+        for labels in [('판매자 상호', '대표자: 합성인'), ('결제매장 안내',), ('사용매장: 주소',),
+                       ('판매자상호', '전화번호 010-0000-0000'), ('대표자', '예시마트')]:
+            self.assertIsNone(parse(labels)['merchantName'])
+
+    def test_outlet_code_only_on_distinct_branch_headings(self):
+        self.assertEqual(parse(('합성유통 예시점12345',))['merchantName'], '합성유통 예시점')
+        for text in ('예시상호12345', '합성 예시점1234567890', '대표자 예시점12345', '가맹점12345'):
+            self.assertIsNone(parse((text,))['merchantName'])
+
     def test_labeled_name_precedes_generic_heading(self):
         for label in ('상 호 명', '가맹점명', '점명', '업체명', '매장명', '점포명'):
             with self.subTest(label=label):

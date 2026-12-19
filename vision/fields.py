@@ -1,6 +1,5 @@
 """Field extraction independent of the ERP ledger. No card or full OCR output."""
 import re
-from collections import Counter
 from dataclasses import dataclass
 from datetime import date
 from statistics import median
@@ -53,7 +52,13 @@ def row_text(row):
     return ' '.join(w.text.strip() for w in row)
 
 
-BIZ = re.compile(r'(?<!\d)(\d{3})[-‐ ](\d{2})[-‐ ](\d{5})(?!\d)')
+BIZ = re.compile(r'(?<!\d)(\d{3})(?:\s*[-‐]\s*|\s+)(\d{2})(?:\s*[-‐]\s*|\s+)(\d{5})(?!\d)')
+BIZ_OR_DIGITS = re.compile(r'(?<!\d)\d{10}(?!\d)|' + BIZ.pattern)
+BIZ_LABEL = re.compile(r'(?:사업자(?:등록)?(?:번호|NO)?|사업번호)$')
+OTHER_NUMBER = re.compile(
+    r'승인|가맹점(?:번호|NO)|전화|연락처|휴대폰|핸드폰|팩스|TEL|PHONE|FAX|'
+    r'카드|회원|주문|단말기|단말번호|거래번호|전표번호|영수증번호|고객번호|매장번호|'
+    r'계좌|일련번호|접수번호|고유번호|예약번호|인증번호')
 DATE = re.compile(r'(?<!\d)(20\d{2})\s*[-./년]\s*(\d{1,2})\s*[-./월]\s*(\d{1,2})')
 CARD = re.compile(r'(카드번호|회원번호|소유자|카드소지|소지자|가맹점번호|카드사용자|카드사명|카드주|카드명|고객명|주문번호|카드명의|대표자|단말기번호|CREDITCARDNO|CARDNO)')
 KEYS = ('total', 'taxableSupply', 'exempt', 'vat')
@@ -91,27 +96,55 @@ def parse_date(text):
         return None
 
 
-def business(text):
+def registration_candidates(text, *, allow_format=True):
+    """Only the label immediately preceding a number can qualify plain digits."""
     clean = normalize('NFKC', text)
-    if CARD.search(compact(clean)) and '사업' not in clean:
-        return None
-    m = BIZ.search(clean)
-    if m:
-        return '-'.join(m.groups())
-    m = re.search(r'(?:사업자(?:등록)?(?:번호)?|사업번호|사업자NO|사업자등록NO)[:#]*(\d{10})(?!\d)', compact(clean))
-    if not m and re.fullmatch(r'[1-9]\d{9}', clean.strip()) and not clean.strip().startswith('01'):
-        m = re.fullmatch(r'(\d{10})', clean.strip())
-    if m:
-        digits = m[1]
-        return f'{digits[:3]}-{digits[3:5]}-{digits[5:]}'
-    return None
+    candidates = set()
+    for match in BIZ_OR_DIGITS.finditer(clean):
+        prefix = compact(clean[:match.start()])
+        formatted = (allow_format and BIZ.fullmatch(match[0])
+                     and not CARD.search(prefix) and not OTHER_NUMBER.search(prefix))
+        if not BIZ_LABEL.search(prefix) and not formatted:
+            continue
+        digits = re.sub(r'\D', '', match[0])
+        candidates.add(f'{digits[:3]}-{digits[3:5]}-{digits[5:]}')
+    return candidates
+
+
+def business(text):
+    candidates = registration_candidates(text)
+    return next(iter(candidates)) if len(candidates) == 1 else None
+
+
+def row_registrations(row, previous=()):
+    # Retain the row label when OCR returns separate label and number boxes.
+    # A distant column, or a label above a formatted number, must not turn
+    # an approval, phone or terminal ID into a merchant registration number.
+    allow_format = True
+    if previous and row[0].top - previous[-1].bottom < 1.5 * row[0].height:
+        prior = compact(row_text(previous))
+        if (CARD.search(prior) or OTHER_NUMBER.search(prior)) and not re.search(r'\d', prior):
+            allow_format = False
+    values = set()
+    start = 0
+    for i in range(1, len(row) + 1):
+        if i < len(row) and row[i].left - row[i-1].right <= 12 * max(row[i-1].height, row[i].height):
+            continue
+        text = row_text(row[start:i])
+        values.update(registration_candidates(text, allow_format=allow_format))
+        if CARD.search(compact(text)) or OTHER_NUMBER.search(compact(text)):
+            allow_format = False
+        start = i
+    return values
 
 
 # Only take text after a merchant label or a distinctive business heading.
 # A neighboring name on a cardholder/representative row is never a fallback.
 MERCHANT = re.compile(
-    r'^[\[(【]?\s*(?:상\s*호(?:\s*명)?|가\s*맹\s*점(?:\s*명)?|매\s*장\s*명|'
-    r'지?\s*점\s*명|거래처(?:명)?|판매점(?:명)?|업체명|점포명|사업장명|법인명)'
+    r'^[\[(【]?\s*(?:(?:(?:판매자|판매처|공급자|가맹점|매출처)\s*)?상\s*호(?:\s*명)?|'
+    r'(?:주문|구매|결제|이용|방문|사용)\s*매장(?:명)?(?=\s*[:：])|'
+    r'가\s*맹\s*점(?:\s*명)?|매\s*장\s*명|지?\s*점\s*명|거래처(?:명)?|판매점(?:명)?|'
+    r'업체명|점포명|상점명|사업장명|사업자명|법인명)'
     r'\s*[\])】]?\s*[:：]?\s*')
 CONTACT = re.compile(
     r'대표(?:자)?|사업자(?:등록)?(?:번호)?|소재지|주소|연락처|(?:전화|휴대폰)(?:번호)?|'
@@ -132,6 +165,10 @@ def store_name(text, near_top):
     label = MERCHANT.match(normalized)
     body = normalized[label.end():] if label else normalized
     value = CONTACT.split(body, 1)[0].strip(" :-|/[]")
+    # A terminal outlet code can follow a branch heading. Never strip an
+    # arbitrary ID from a name or interpret a code as the name itself.
+    if near_top and not label and re.fullmatch(r'[가-힣A-Za-z() ]{3,32}점\s*\d{4,6}', value):
+        value = re.sub(r'\s*\d+$', '', value)
     if not label and (not near_top or not HEADING.search(value)):
         return None
     key = compact(value)
@@ -145,7 +182,7 @@ def store_name(text, near_top):
 
 def merchant_name(rows):
     anchors = [i for i, row in enumerate(rows[:9])
-               if business(row_text(row)) or any(business(w.text) for w in row)]
+               if row_registrations(row, rows[i-1] if i else ())]
     headings = []
     typical = median(word.height for row in rows for word in row) if rows else 0
     for i, row in enumerate(rows):
@@ -194,13 +231,56 @@ def locate_city(text):
     return m[1] if m and not re.search('일시|결제시|승인시|주문시|안내시|사용시|표시|구매시', m[1]) else None
 
 
+def valid_registration_digits(value):
+    """Check the printed check digit; never repair or complete the number."""
+    if not re.fullmatch(r'[1-9][0-9]{9}', value) or len(set(value)) == 1:
+        return False
+    weights = (1, 3, 7, 1, 3, 7, 1, 3, 5, 1)
+    total = sum(int(n) * w for n, w in zip(value, weights)) + int(value[8]) * 5 // 10
+    return total % 10 == 0
+
+
+def header_registration(rows, approval):
+    """A bare number needs a distinct seller/address block in the upper right."""
+    if len(rows) < 6:
+        return None
+    candidates = [(i, w) for i, row in enumerate(rows[:8]) for w in row
+                  if re.fullmatch(r'\d{10}', w.text.strip())]
+    if len(candidates) != 1:
+        return None
+    index, word = candidates[0]
+    digits = word.text.strip()
+    if (not index or word.score < .97 or approval == digits or not valid_registration_digits(digits)):
+        return None
+    words = [w for row in rows for w in row]
+    left, right = min(w.left for w in words), max(w.right for w in words)
+    top, bottom = min(w.top for w in words), max(w.bottom for w in words)
+    if word.x < (left + right) / 2 or word.y > top + .27 * (bottom - top):
+        return None
+    prior = [row_text(r) for r in rows[max(0, index - 3):index]]
+    context = compact(' '.join([*prior, row_text(rows[index])]))
+    if CARD.search(context) or OTHER_NUMBER.search(context) or re.search('번호|결제|거래일|적립|회원|주문', context):
+        return None
+    if not any(MERCHANT.match(t) or re.search(r'\(주\)|㈜|주식회사|유한회사|(?:마트|지점|편의점|식당|주유소|약국)$', t)
+               for t in prior):
+        return None
+    for following in rows[index+1:index+3]:
+        address = row_text(following)
+        if not re.search(r'[가-힣]{1,8}(?:시|구|군|동|읍|면|대로|로|길)(?=[\s\d])', address):
+            continue
+        if not re.search(r'\d', address) or OTHER_NUMBER.search(compact(address)) or parse_date(address):
+            continue
+        return f'{digits[:3]}-{digits[3:5]}-{digits[5:]}'
+    return None
+
+
 def recover_merchant(image, rows, read_line):
     """Read a missing left column only above a printed business registration."""
     for i in range(1, min(8, len(rows))):
         right = rows[i-1][0]
         if right.left < image.width * .52 or right.height < 8:
             continue
-        if not any(business(w.text) for w in rows[i]):
+        if not row_registrations(rows[i], rows[i-1]):
             continue
         if merchant_name(rows):
             break
@@ -341,21 +421,19 @@ def overlapping_label(words):
 def extract(words):
     values = {k: None for k in ('businessNo', 'merchantName', 'paidOn', 'approvalNo', 'city', *KEYS)}
     amounts = {k: [] for k in KEYS}
-    identities = Counter()
+    identities = set()
     dates = []
     result_rows = lines(words)
     values['merchantName'] = merchant_name(result_rows)
     check_label = False
-    for row in result_rows:
+    for index, row in enumerate(result_rows):
         text = row_text(row)
         key = compact(text)
         day = parse_date(text)
         if day and not re.search('출력일|발행일|재발행|재출력', key):
             dates.append((bool(re.search('거래|결제|승인|판매|구매', key)), day))
         if '카드번호' not in key:
-            number = business(text) or next((n for w in row if (n := business(w.text))), None)
-            if number:
-                identities[number] += 2 if '사업' in key else 1
+            identities.update(row_registrations(row, result_rows[index-1] if index else ()))
             city = locate_city(text)
             if city and not values['city']:
                 values['city'] = city
@@ -382,8 +460,10 @@ def extract(words):
             # Numeric crops are the only original pixels that may leave the worker.
             amounts[field].append((priority, amount, word, row))
             break
-    if identities:
-        values['businessNo'] = identities.most_common(1)[0][0]
+    if len(identities) == 1:
+        values['businessNo'] = next(iter(identities))
+    elif not identities:
+        values['businessNo'] = header_registration(result_rows, values['approvalNo'])
     if dates:
         values['paidOn'] = sorted(dates, key=lambda hit: not hit[0])[0][1]
     evidence = {}
