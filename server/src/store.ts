@@ -3,12 +3,19 @@ import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { ValidationError } from './domain.ts'
 import type { Companion, ErpVoucherDraft, ReceiptDraft } from './domain.ts'
+import {
+  judgeReceiptDuplicate,
+  type ReceiptDuplicateCandidate,
+  type ReceiptDuplicateJudgment,
+  type ReceiptDuplicateState,
+} from './settlement-duplicates.ts'
 
 export type ImageMeta = {
   fileName: string
   originalName: string
   mime: string
   size: number
+  sha256?: string
 }
 
 export type ReceiptRecord = {
@@ -38,6 +45,9 @@ export type ReceiptRecord = {
     size: number
     url: string
   } | null
+  duplicateState: ReceiptDuplicateState
+  duplicateOf: string | null
+  settlementEligible: boolean
   createdAt: string
   updatedAt: string
 }
@@ -125,6 +135,9 @@ export class SqliteStore {
         image_original_name TEXT,
         image_mime TEXT,
         image_size INTEGER,
+        image_hash TEXT,
+        duplicate_state TEXT NOT NULL DEFAULT 'none',
+        duplicate_of TEXT,
         created_at TEXT NOT NULL,
         updated_at TEXT NOT NULL
       );
@@ -171,12 +184,75 @@ export class SqliteStore {
       INSERT OR IGNORE INTO receipt_workflow(receipt_id,version,state,event_at)
         SELECT id,1,'submitted',updated_at FROM receipts;
     `)
+    this.ensureReceiptColumns()
+  }
+
+  private ensureReceiptColumns() {
+    const columns = new Set(
+      (this.db.prepare('PRAGMA table_info(receipts)').all() as DbRow[]).map((row) => String(row.name)),
+    )
+    const additions: Array<[string, string]> = [
+      ['image_hash', 'TEXT'],
+      ['duplicate_state', "TEXT NOT NULL DEFAULT 'none'"],
+      ['duplicate_of', 'TEXT'],
+    ]
+    for (const [name, definition] of additions) {
+      if (!columns.has(name)) this.db.exec(`ALTER TABLE receipts ADD COLUMN ${name} ${definition}`)
+    }
+  }
+
+  private receiptImageHash(id: string): string | null {
+    const row = this.db.prepare('SELECT image_hash FROM receipts WHERE id = ?').get(id) as DbRow | undefined
+    return row && row.image_hash !== null && row.image_hash !== undefined ? String(row.image_hash) : null
+  }
+
+  private judgeDuplicate(draft: ReceiptDraft, imageHash: string | null, excludeId: string | null): ReceiptDuplicateJudgment {
+    const rows = this.db
+      .prepare(
+        `SELECT id, employee_normalized, business_no_normalized, paid_on, approval_no,
+                total, vat, taxable_supply, exempt, image_hash
+         FROM receipts WHERE id <> ?`,
+      )
+      .all(excludeId ?? '') as DbRow[]
+    const existing: ReceiptDuplicateCandidate[] = rows.map((row) => ({
+      id: String(row.id),
+      employeeNormalized: String(row.employee_normalized),
+      businessNoNormalized: String(row.business_no_normalized),
+      paidOn: String(row.paid_on),
+      approvalNo: row.approval_no === null ? null : String(row.approval_no),
+      total: row.total === null ? null : Number(row.total),
+      vat: row.vat === null ? null : Number(row.vat),
+      taxableSupply: row.taxable_supply === null ? null : Number(row.taxable_supply),
+      exempt: row.exempt === null ? null : Number(row.exempt),
+      imageHash: row.image_hash === null ? null : String(row.image_hash),
+    }))
+    return judgeReceiptDuplicate(draft, imageHash, existing)
+  }
+
+  private rejectStrongDuplicate(judgment: ReceiptDuplicateJudgment): void {
+    if (judgment.state !== 'strong') return
+    throw new ValidationError(
+      409,
+      'DUPLICATE_RECEIPT',
+      '이미 등록된 영수증과 중복되어 정산할 수 없습니다.',
+      { duplicateOf: judgment.duplicateOf, reasons: judgment.reasons },
+    )
   }
 
   createReceipt(id: string, draft: ReceiptDraft, image: ImageMeta | null): ReceiptRecord {
-    const now = new Date().toISOString()
-    this.insertReceipt(id, draft, image, now)
-    return this.getReceipt(id)!
+    this.db.exec('BEGIN IMMEDIATE')
+    try {
+      const now = new Date().toISOString()
+      const duplicate = this.judgeDuplicate(draft, image?.sha256 ?? null, null)
+      this.rejectStrongDuplicate(duplicate)
+      this.insertReceipt(id, draft, image, now, duplicate)
+      const receipt = this.getReceipt(id)!
+      this.db.exec('COMMIT')
+      return receipt
+    } catch (error) {
+      this.db.exec('ROLLBACK')
+      throw error
+    }
   }
 
   createReceiptIdempotent(
@@ -203,7 +279,9 @@ export class SqliteStore {
       }
 
       const now = new Date().toISOString()
-      this.insertReceipt(id, draft, image, now)
+      const duplicate = this.judgeDuplicate(draft, image?.sha256 ?? null, null)
+      this.rejectStrongDuplicate(duplicate)
+      this.insertReceipt(id, draft, image, now, duplicate)
       this.db
         .prepare(
           'INSERT INTO receipt_idempotency (key, request_hash, receipt_id, created_at) VALUES (?, ?, ?, ?)',
@@ -218,7 +296,13 @@ export class SqliteStore {
     }
   }
 
-  private insertReceipt(id: string, draft: ReceiptDraft, image: ImageMeta | null, now: string) {
+  private insertReceipt(
+    id: string,
+    draft: ReceiptDraft,
+    image: ImageMeta | null,
+    now: string,
+    duplicate: ReceiptDuplicateJudgment = { state: 'none', duplicateOf: null, reasons: [] },
+  ) {
     const statement = this.db.prepare(`
       INSERT INTO receipts (
         id, employee_no, employee_normalized, employee_name, department,
@@ -226,9 +310,10 @@ export class SqliteStore {
         total, taxable_supply, exempt, vat, expense_amount,
         purpose_account, purpose_sub_account, project_id,
         companions_json, total_companions,
-        image_file, image_original_name, image_mime, image_size,
+        image_file, image_original_name, image_mime, image_size, image_hash,
+        duplicate_state, duplicate_of,
         created_at, updated_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `)
     statement.run(
       id,
@@ -255,6 +340,9 @@ export class SqliteStore {
       image?.originalName ?? null,
       image?.mime ?? null,
       image?.size ?? null,
+      image?.sha256 ?? null,
+      duplicate.state === 'suspect' ? 'suspect' : 'none',
+      duplicate.state === 'suspect' ? duplicate.duplicateOf : null,
       now,
       now,
     )
@@ -364,12 +452,14 @@ export class SqliteStore {
     return this.change(id, version, owner, (current) => {
       assertEditable(current)
       const now = new Date().toISOString()
-      this.replaceReceipt(id, draft, now)
+      const duplicate = this.judgeDuplicate(draft, this.receiptImageHash(id), id)
+      this.rejectStrongDuplicate(duplicate)
+      this.replaceReceipt(id, draft, now, duplicate)
       return this.recordEvent(current, 'submitted', null, now)
     })
   }
 
-  private replaceReceipt(id: string, draft: ReceiptDraft, now: string) {
+  private replaceReceipt(id: string, draft: ReceiptDraft, now: string, duplicate: ReceiptDuplicateJudgment) {
     this.db
       .prepare(
         `UPDATE receipts SET
@@ -377,7 +467,7 @@ export class SqliteStore {
           merchant_name = ?, business_no = ?, business_no_normalized = ?, paid_on = ?, approval_no = ?,
           total = ?, taxable_supply = ?, exempt = ?, vat = ?, expense_amount = ?,
           purpose_account = ?, purpose_sub_account = ?, project_id = ?,
-          companions_json = ?, total_companions = ?, updated_at = ?
+          companions_json = ?, total_companions = ?, duplicate_state = ?, duplicate_of = ?, updated_at = ?
          WHERE id = ?`,
       )
       .run(
@@ -400,6 +490,8 @@ export class SqliteStore {
         draft.projectId,
         JSON.stringify(draft.companions),
         draft.totalCompanions,
+        duplicate.state === 'suspect' ? 'suspect' : 'none',
+        duplicate.state === 'suspect' ? duplicate.duplicateOf : null,
         now,
         id,
       )
@@ -410,6 +502,7 @@ export class SqliteStore {
       assertEditable(current)
       const imageFile = this.getReceiptImage(id)?.fileName ?? null
       this.db.prepare('DELETE FROM receipts WHERE id = ?').run(id)
+      this.db.prepare("UPDATE receipts SET duplicate_of = NULL WHERE duplicate_of = ?").run(id)
       return { found: true, imageFile }
     }) ?? { found: false, imageFile: null }
   }
@@ -507,6 +600,9 @@ export class SqliteStore {
               size: Number(row.image_size),
               url: `/api/receipts/${id}/image`,
             },
+      duplicateState: row.duplicate_state === 'suspect' ? 'suspect' : 'none',
+      duplicateOf: row.duplicate_of === null || row.duplicate_of === undefined ? null : String(row.duplicate_of),
+      settlementEligible: row.duplicate_state !== 'suspect',
       createdAt: String(row.created_at),
       updatedAt: String(row.updated_at),
       workflow: {

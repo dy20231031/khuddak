@@ -172,12 +172,16 @@ function addReceipt(aggregate: Aggregate, receipt: ReceiptRecord) {
   else aggregate.expenseAmount += receipt.expenseAmount
 }
 
+function isSettlementEligible(receipt: ReceiptRecord): boolean {
+  return receipt.settlementEligible !== false && receipt.duplicateState !== 'suspect'
+}
+
 function summarize(receipts: ReceiptRecord[], filters: ReceiptFilters): Summary {
   const total = emptyAggregate()
   const employees = new Map<string, EmployeeAggregate>()
   const departments = new Map<string, DepartmentAggregate>()
 
-  for (const receipt of receipts) {
+  for (const receipt of receipts.filter(isSettlementEligible)) {
     addReceipt(total, receipt)
     let employee = employees.get(receipt.employeeNormalized)
     if (!employee) {
@@ -491,6 +495,7 @@ export function createApp(options: AppOptions) {
             originalName: image.originalName,
             mime: image.mime,
             size: image.data.length,
+            sha256: createHash('sha256').update(image.data).digest('hex'),
           }
           imagePath = join(store.uploadsDir, imageMeta.fileName)
           writeFileSync(imagePath, image.data, { flag: 'wx' })
@@ -683,7 +688,7 @@ export function createApp(options: AppOptions) {
 
     if (method === 'GET' && path === '/api/exports/receipts-mobile-draft.xlsx') {
       const filters = parseFilters(url.searchParams)
-      const receipts = store.listReceipts(filters)
+      const receipts = store.listReceipts(filters).filter(isSettlementEligible)
       const mapping = exportSummary(lookup)
       const workbook = buildXlsx(mobileDraftSheets(receipts, lookup))
       const label = filters.month ?? 'all'
@@ -701,7 +706,7 @@ export function createApp(options: AppOptions) {
     }
     if (method === 'GET' && path === '/api/exports/receipts.xlsx') {
       const filters = parseFilters(url.searchParams)
-      const receipts = store.listReceipts(filters)
+      const receipts = store.listReceipts(filters).filter(isSettlementEligible)
       const summary = summarize(receipts, filters)
       const sheets: SheetSpec[] = [
         { name: '요약', rows: summaryRows(summary) },
