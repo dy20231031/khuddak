@@ -1,4 +1,5 @@
-import { mkdirSync } from 'node:fs'
+import { mkdirSync, readFileSync } from 'node:fs'
+import { createHash } from 'node:crypto'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { ValidationError } from './domain.ts'
@@ -185,6 +186,7 @@ export class SqliteStore {
         SELECT id,1,'submitted',updated_at FROM receipts;
     `)
     this.ensureReceiptColumns()
+    this.backfillDuplicateStates()
   }
 
   private ensureReceiptColumns() {
@@ -204,6 +206,66 @@ export class SqliteStore {
   private receiptImageHash(id: string): string | null {
     const row = this.db.prepare('SELECT image_hash FROM receipts WHERE id = ?').get(id) as DbRow | undefined
     return row && row.image_hash !== null && row.image_hash !== undefined ? String(row.image_hash) : null
+  }
+
+  // Existing databases created before duplicate columns existed may already contain duplicates.
+  // Re-scan in creation order and exclude later matches as suspects (never delete historical rows).
+  private backfillDuplicateStates() {
+    const rows = this.db
+      .prepare(
+        `SELECT id, employee_no, employee_normalized, paid_on, created_at,
+                business_no_normalized, approval_no, total, vat, taxable_supply, exempt,
+                image_hash, image_file, duplicate_state, duplicate_of
+         FROM receipts ORDER BY created_at ASC, id ASC`,
+      )
+      .all() as DbRow[]
+    if (rows.length === 0) return
+    const prior: ReceiptDuplicateCandidate[] = []
+    const update = this.db.prepare('UPDATE receipts SET image_hash = ?, duplicate_state = ?, duplicate_of = ? WHERE id = ?')
+    this.db.exec('BEGIN IMMEDIATE')
+    try {
+      for (const row of rows) {
+        const id = String(row.id)
+        let imageHash = row.image_hash === null || row.image_hash === undefined ? null : String(row.image_hash)
+        if (imageHash === null && row.image_file) {
+          try {
+            imageHash = createHash('sha256').update(readFileSync(join(this.uploadsDir, String(row.image_file)))).digest('hex')
+          } catch {
+            imageHash = null
+          }
+        }
+        const candidate: ReceiptDuplicateCandidate = {
+          id,
+          employeeNormalized: String(row.employee_normalized),
+          businessNoNormalized: String(row.business_no_normalized),
+          paidOn: String(row.paid_on),
+          approvalNo: row.approval_no === null ? null : String(row.approval_no),
+          total: row.total === null ? null : Number(row.total),
+          vat: row.vat === null ? null : Number(row.vat),
+          taxableSupply: row.taxable_supply === null ? null : Number(row.taxable_supply),
+          exempt: row.exempt === null ? null : Number(row.exempt),
+          imageHash,
+        }
+        const currentState = String(row.duplicate_state ?? 'none')
+        let nextState = currentState === 'suspect' ? 'suspect' : 'none'
+        let nextDuplicateOf = row.duplicate_of === null || row.duplicate_of === undefined ? null : String(row.duplicate_of)
+        if (nextState === 'none') {
+          const judgment = judgeReceiptDuplicate(candidate, imageHash, prior)
+          if (judgment.state !== 'none') {
+            nextState = 'suspect'
+            nextDuplicateOf = judgment.duplicateOf
+          }
+        }
+        if (imageHash !== (row.image_hash ?? null) || nextState !== currentState || nextDuplicateOf !== (row.duplicate_of ?? null)) {
+          update.run(imageHash, nextState, nextDuplicateOf, id)
+        }
+        prior.push(candidate)
+      }
+      this.db.exec('COMMIT')
+    } catch (error) {
+      this.db.exec('ROLLBACK')
+      throw error
+    }
   }
 
   private judgeDuplicate(draft: ReceiptDraft, imageHash: string | null, excludeId: string | null): ReceiptDuplicateJudgment {
@@ -505,6 +567,24 @@ export class SqliteStore {
       this.db.prepare("UPDATE receipts SET duplicate_of = NULL WHERE duplicate_of = ?").run(id)
       return { found: true, imageFile }
     }) ?? { found: false, imageFile: null }
+  }
+
+  /**
+   * Administrator decision for a suspect duplicate:
+   * - 'distinct': explicit confirmation that this is a separate transaction -> eligible for settlement again.
+   * - 'duplicate': confirmed duplicate -> stays excluded (the caller may delete it explicitly).
+   */
+  resolveDuplicateSuspect(id: string, resolution: 'distinct' | 'duplicate'): StoredReceipt | null {
+    const current = this.getReceipt(id)
+    if (!current) return null
+    if (current.duplicateState === 'suspect') {
+      if (resolution === 'distinct') {
+        this.db.prepare("UPDATE receipts SET duplicate_state = 'none', duplicate_of = NULL WHERE id = ?").run(id)
+      } else {
+        this.db.prepare('UPDATE receipts SET duplicate_of = NULL WHERE id = ?').run(id)
+      }
+    }
+    return this.getReceipt(id)
   }
 
   importErp(rows: ErpVoucherDraft[]): number {
