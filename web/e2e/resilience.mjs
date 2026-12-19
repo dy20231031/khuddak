@@ -193,7 +193,7 @@ async function admin(details){
       const res=await route.fetch({maxRedirects:0})
       const settings=await res.json()
       if(settings.provider.enabled)errors.push('server provider enabled')
-      return route.fulfill({json:{...settings,provider:{enabled:true,source:'모의 설정',model:null}}})
+      return route.fulfill({json:{...settings,reviewModel:'onsite',provider:{enabled:true,source:'모의 설정',model:null}}})
     }
     if(path==='/api/onsite/check'){
       checks.push(req.postDataJSON())
@@ -233,7 +233,7 @@ async function admin(details){
   assert.equal(response.status(),200)
   assert.deepEqual((await response.json()).items,[record])
   await button(p,'검토 취소').waitFor()
-  assert.deepEqual(checks,[{manual:true,anonymous:true,
+  assert.deepEqual(checks,[{kind:'onsite',manual:true,anonymous:true,
     receipt:{total:16000,vat:1000,exempt:5000,taxableSupply:10000},
     erp:{total:16000,vat:1000,exempt:null,taxableSupply:15000}}])
   await p.context().close()
