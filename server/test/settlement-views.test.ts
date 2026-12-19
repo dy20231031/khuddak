@@ -332,6 +332,9 @@ test('프로젝트·사번·이름·부서·기간·상태 복합 필터와 결�
     assert.ok(!minimalText.includes(secret), `참여자 응답에 민감 값이 노출되면 안 됩니다: ${secret}`)
   }
   assert.equal((await getJson(baseUrl, `/receipts/${id}?participant=me`, 'A-2002')).body.receipt.total, 16000)
+  const mineWithOwnNo = await getJson(baseUrl, '/receipts?participant=me&employeeNo=A-2002', 'A-2002')
+  assert.equal(mineWithOwnNo.status, 200)
+  assert.equal(mineWithOwnNo.body.count, 1)
   assert.equal((await get(baseUrl, `/receipts/${id}/image?participant=me`, 'A-2002')).status, 404)
   assert.equal((await getJson(baseUrl, '/receipts?participant=1001', 'A-2002')).status, 403)
   assert.equal((await getJson(baseUrl, '/receipts?participant=me&employeeName=' + encodeURIComponent('하나'), 'A-2002')).status, 403)

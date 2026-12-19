@@ -523,11 +523,8 @@ export function createApp(options: AppOptions) {
       if (participantSelf) {
         if (method !== 'GET' || path.startsWith('/api/exports/')) refuse()
         // Prevent a participant from probing the payer's identity via personal filters.
-        if (
-          requested ||
-          (url.searchParams.get('employeeName') ?? '').trim() ||
-          (url.searchParams.get('department') ?? '').trim()
-        ) {
+        // An employee's own employeeNo is harmless and is removed so it is not treated as payer scope.
+        if ((url.searchParams.get('employeeName') ?? '').trim() || (url.searchParams.get('department') ?? '').trim()) {
           refuse()
         }
         url.searchParams.delete('employeeNo')
