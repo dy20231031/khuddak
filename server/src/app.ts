@@ -5,7 +5,9 @@ import { readFileSync, unlinkSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import {
   DuplicateVoucherError,
+  IMPOSSIBLE_PROJECT_FILTER,
   SqliteStore,
+  UNASSIGNED_PROJECT_FILTER,
   type ImageMeta,
   type ReceiptFilters,
   type ReceiptRecord,
@@ -25,7 +27,22 @@ import { parseMultipart, readBody, type MultipartFile } from './multipart.ts'
 import { buildXlsx, type CellValue, type SheetSpec } from './xlsx.ts'
 import { ErpLedgerError, parseErpLedger, readLedgerWorkbook } from './erp-ledger.ts'
 import { XlsxReadError } from './xlsx-reader.ts'
-import { exportSummary, mobileDraftSheets } from './mobile-export.ts'
+import { exportSummary, MOBILE_DETAIL_HEADERS, mobileDraftSheets } from './mobile-export.ts'
+import {
+  isKnownSettlementStatusToken,
+  isSettlementEligibleReceipt,
+  isSettledReceipt,
+  matchesSettlementStatus,
+  parseSettlementStatuses,
+} from './settlement-scope.ts'
+import {
+  buildSummaryExtensions,
+  participantReceiptView,
+  SCOPED_MOBILE_DETAIL_HEADERS,
+  scopedDetailRows,
+  scopedMobileDetailRows,
+  statusOverviewRows,
+} from './settlement-views.ts'
 
 export type AppOptions = {
   dataDir: string
@@ -149,15 +166,109 @@ function receiptVersion(request: IncomingMessage): number | undefined {
   return Number(value)
 }
 
-function parseFilters(searchParams: URLSearchParams): ReceiptFilters {
+function parseDateFilter(raw: string | null, field: string): string | null {
+  const value = (raw ?? '').trim()
+  if (!value) return null
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(value)
+  if (!match) {
+    throw new ValidationError(422, 'INVALID_DATE_FILTER', `${field} 날짜는 YYYY-MM-DD 형식이어야 합니다.`)
+  }
+  const date = new Date(Date.UTC(Number(match[1]), Number(match[2]) - 1, Number(match[3])))
+  if (
+    date.getUTCFullYear() !== Number(match[1]) ||
+    date.getUTCMonth() !== Number(match[2]) - 1 ||
+    date.getUTCDate() !== Number(match[3])
+  ) {
+    throw new ValidationError(422, 'INVALID_DATE_FILTER', `${field} 날짜가 실제 달력 날짜가 아닙니다.`)
+  }
+  return value
+}
+
+function parseFilters(searchParams: URLSearchParams, lookup: LookupCatalog): ReceiptFilters {
   const month = parseMonth(searchParams.get('month'))
   const employeeRaw = (searchParams.get('employeeNo') ?? '').trim()
   const departmentRaw = (searchParams.get('department') ?? '').trim()
-  return {
+  const filters: ReceiptFilters = {
     month,
     employeeNo: employeeRaw ? normalizeEmployeeNo(employeeRaw) : null,
     department: departmentRaw || null,
   }
+  const employeeNameRaw = (searchParams.get('employeeName') ?? '').trim()
+  if (employeeNameRaw) filters.employeeName = employeeNameRaw
+  const from = parseDateFilter(searchParams.get('from'), 'from')
+  const to = parseDateFilter(searchParams.get('to'), 'to')
+  if (from && to && from > to) {
+    throw new ValidationError(422, 'INVALID_DATE_RANGE', '시작일은 종료일보다 늦을 수 없습니다.')
+  }
+  if (from) filters.from = from
+  if (to) filters.to = to
+
+  const projectIdRaw = (searchParams.get('projectId') ?? '').trim()
+  let projectId: string | null = null
+  if (projectIdRaw) {
+    projectId = /^(?:__unassigned__|unassigned|none)$/i.test(projectIdRaw)
+      ? UNASSIGNED_PROJECT_FILTER
+      : projectIdRaw
+  } else {
+    const projectNameRaw = (searchParams.get('projectName') ?? '').trim()
+    if (projectNameRaw) {
+      if (['미지정', '프로젝트 미지정', '미할당'].includes(projectNameRaw)) {
+        projectId = UNASSIGNED_PROJECT_FILTER
+      } else {
+        const wanted = projectNameRaw.toLocaleLowerCase('ko-KR')
+        const found = lookup
+          .listProjects()
+          .find((project) => project.name.trim().toLocaleLowerCase('ko-KR') === wanted)
+        projectId = found?.id ?? IMPOSSIBLE_PROJECT_FILTER
+      }
+    }
+  }
+  if (projectId) filters.projectId = projectId
+
+  const statusRaw = (searchParams.get('status') ?? '').trim()
+  if (statusRaw) {
+    const tokens = parseSettlementStatuses(statusRaw)
+    const invalid = tokens.find((token) => !isKnownSettlementStatusToken(token))
+    if (invalid || tokens.length === 0) {
+      throw new ValidationError(422, 'INVALID_STATUS_FILTER', '지원하지 않는 상태 필터가 포함되어 있습니다.', {
+        invalid: invalid ?? statusRaw,
+      })
+    }
+    filters.status = tokens.join(',')
+  }
+  const participantRaw = (searchParams.get('participant') ?? '').trim()
+  if (participantRaw) {
+    filters.participant = participantRaw.toLowerCase() === 'me' ? 'me' : normalizeEmployeeNo(participantRaw)
+  }
+  const memberRaw = (searchParams.get('member') ?? '').trim()
+  if (memberRaw) filters.member = normalizeEmployeeNo(memberRaw)
+  return filters
+}
+
+function effectiveFilters(filters: ReceiptFilters, owner: string | null): ReceiptFilters {
+  return filters.participant === 'me' && owner !== null ? { ...filters, participant: owner } : filters
+}
+
+function queryReceipts(store: SqliteStore, filters: ReceiptFilters, owner: string | null): ReceiptRecord[] {
+  const items = store.listReceipts(effectiveFilters(filters, owner))
+  return filters.status ? items.filter((receipt) => matchesSettlementStatus(receipt, filters.status)) : items
+}
+
+type ExportScope = 'legacy' | 'all' | 'approved' | 'unsettled' | 'current'
+
+function parseExportScope(searchParams: URLSearchParams): ExportScope {
+  const raw = (searchParams.get('scope') ?? '').trim().toLowerCase()
+  if (!raw) return 'legacy'
+  if (raw === 'settled') return 'approved'
+  if (raw === 'all' || raw === 'approved' || raw === 'unsettled' || raw === 'current') return raw
+  throw new ValidationError(422, 'INVALID_EXPORT_SCOPE', 'scope는 all, approved, unsettled, current 중 하나여야 합니다.')
+}
+
+function selectExportReceipts(receipts: ReceiptRecord[], scope: ExportScope): ReceiptRecord[] {
+  if (scope === 'legacy') return receipts.filter(isSettlementEligibleReceipt)
+  if (scope === 'approved') return receipts.filter(isSettledReceipt)
+  if (scope === 'unsettled') return receipts.filter((receipt) => !isSettledReceipt(receipt))
+  return receipts
 }
 
 function emptyAggregate(): Aggregate {
@@ -173,7 +284,7 @@ function addReceipt(aggregate: Aggregate, receipt: ReceiptRecord) {
 }
 
 function isSettlementEligible(receipt: ReceiptRecord): boolean {
-  return receipt.settlementEligible !== false && receipt.duplicateState !== 'suspect'
+  return isSettlementEligibleReceipt(receipt)
 }
 
 function summarize(receipts: ReceiptRecord[], filters: ReceiptFilters): Summary {
@@ -398,16 +509,50 @@ export function createApp(options: AppOptions) {
     const path = url.pathname
     const scope = options.scope?.(request)
     const owner = scope?.role === 'employee' ? normalizeEmployeeNo(scope.employeeNo) : null
+    const participantRaw = (url.searchParams.get('participant') ?? '').trim()
+    const participantSelf = participantRaw.toLowerCase() === 'me'
+    const memberRaw = (url.searchParams.get('member') ?? '').trim()
     const refuse = () => { throw new ValidationError(403, 'FORBIDDEN', '이 계정으로 접근할 수 없습니다.') }
     if (owner !== null) {
       if (!owner || path.startsWith('/api/erp/') || path.startsWith('/api/reviews')) refuse()
       const requested = url.searchParams.get('employeeNo')
       if (requested && normalizeEmployeeNo(requested) !== owner) refuse()
-      url.searchParams.set('employeeNo', owner)
-      const target = /^\/api\/receipts\/([^/]+)(?:\/image)?$/.exec(path)
-      if (target && store.getReceipt(target[1])?.employeeNormalized !== owner) {
-        throw new ValidationError(404, 'NOT_FOUND', '영수증을 찾을 수 없습니다.')
+      if (participantRaw && !participantSelf) refuse()
+      // member is an administrator-only combined payer/participant lookup.
+      if (memberRaw) refuse()
+      if (participantSelf) {
+        if (method !== 'GET' || path.startsWith('/api/exports/')) refuse()
+        // Prevent a participant from probing the payer's identity via personal filters.
+        // An employee's own employeeNo is harmless and is removed so it is not treated as payer scope.
+        if ((url.searchParams.get('employeeName') ?? '').trim() || (url.searchParams.get('department') ?? '').trim()) {
+          refuse()
+        }
+        url.searchParams.delete('employeeNo')
+      } else {
+        url.searchParams.set('employeeNo', owner)
       }
+      const target = /^\/api\/receipts\/([^/]+)(?:\/image)?$/.exec(path)
+      if (target) {
+        const receipt = store.getReceipt(target[1])
+        const isImage = path.endsWith('/image')
+        if (participantSelf && !isImage && ['GET'].includes(method)) {
+          const isPayer = receipt?.employeeNormalized === owner
+          const isParticipant = receipt?.companions.some(
+            (companion) => companion.type === 'internal' && companion.normalizedEmployeeNo === owner,
+          )
+          if (!receipt || (!isPayer && !isParticipant)) {
+            throw new ValidationError(404, 'NOT_FOUND', '영수증을 찾을 수 없습니다.')
+          }
+        } else if (!receipt || receipt.employeeNormalized !== owner) {
+          throw new ValidationError(404, 'NOT_FOUND', '영수증을 찾을 수 없습니다.')
+        }
+      }
+    }
+    if (scope?.role === 'admin' && participantSelf) {
+      throw new ValidationError(422, 'INVALID_PARTICIPANT_FILTER', '관리자는 participant에 사번을 지정해야 합니다.')
+    }
+    if (scope?.role === 'admin' && memberRaw.toLowerCase() === 'me') {
+      throw new ValidationError(422, 'INVALID_MEMBER_FILTER', '관리자는 member에 사번을 지정해야 합니다.')
     }
     if (scope?.role === 'admin' && method !== 'GET' && path.startsWith('/api/receipts')) refuse()
 
@@ -442,9 +587,17 @@ export function createApp(options: AppOptions) {
     }
 
     if (method === 'GET' && path === '/api/receipts') {
-      const filters = parseFilters(url.searchParams)
-      const items = store.listReceipts(filters)
-      sendJson(response, 200, { items, count: items.length })
+      const filters = parseFilters(url.searchParams, lookup)
+      const items = queryReceipts(store, filters, owner)
+      if (owner !== null && participantSelf) {
+        sendJson(response, 200, {
+          items: items.map((receipt) => participantReceiptView(receipt, lookup)),
+          count: items.length,
+          view: 'participant',
+        })
+      } else {
+        sendJson(response, 200, { items, count: items.length })
+      }
       return
     }
 
@@ -567,7 +720,12 @@ export function createApp(options: AppOptions) {
       if (method === 'GET') {
         const receipt = store.getReceipt(id)
         if (!receipt) throw new ValidationError(404, 'NOT_FOUND', '영수증을 찾을 수 없습니다.')
-        sendJson(response, 200, { receipt })
+        sendJson(response, 200, {
+          receipt:
+            owner !== null && participantSelf && receipt.employeeNormalized !== owner
+              ? participantReceiptView(receipt, lookup)
+              : receipt,
+        })
         return
       }
       if (method === 'PATCH') {
@@ -601,9 +759,23 @@ export function createApp(options: AppOptions) {
     }
 
     if (method === 'GET' && path === '/api/summary') {
-      const filters = parseFilters(url.searchParams)
-      const items = store.listReceipts(filters)
-      sendJson(response, 200, summarize(items, filters))
+      const filters = parseFilters(url.searchParams, lookup)
+      const items = queryReceipts(store, filters, owner)
+      const baseSummary = summarize(items, filters)
+      const extensions = buildSummaryExtensions(items, lookup)
+      if (owner !== null && participantSelf) {
+        sendJson(response, 200, {
+          ...baseSummary,
+          ...extensions,
+          byEmployee: [],
+          byDepartment: [],
+          participations: extensions.participations.filter(
+            (participant) => participant.employeeNormalized === owner,
+          ),
+        })
+        return
+      }
+      sendJson(response, 200, { ...baseSummary, ...extensions })
       return
     }
 
@@ -687,38 +859,70 @@ export function createApp(options: AppOptions) {
     }
 
     if (method === 'GET' && path === '/api/exports/receipts-mobile-draft.xlsx') {
-      const filters = parseFilters(url.searchParams)
-      const receipts = store.listReceipts(filters).filter(isSettlementEligible)
+      const scope = parseExportScope(url.searchParams)
+      const filters = parseFilters(url.searchParams, lookup)
+      const effective = scope !== 'legacy' && scope !== 'current' ? { ...filters, status: undefined } : filters
+      const source = queryReceipts(store, effective, owner)
+      const receipts = selectExportReceipts(source, scope)
       const mapping = exportSummary(lookup)
-      const workbook = buildXlsx(mobileDraftSheets(receipts, lookup))
-      const label = filters.month ?? 'all'
-      response.writeHead(200, {
-        ...baseHeaders(),
-        'Content-Type': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
-        'Content-Length': workbook.length,
-        'Content-Disposition': `attachment; filename="receipts-mobile-draft-${label}.xlsx"`,
-        'X-Mobile-Mapping-Version': mapping.version,
-        'X-Mobile-Mapped-Columns': `${mapping.confirmedColumns}/${mapping.totalColumns}`,
-        'X-Mobile-Pending-Columns': `${mapping.pendingColumns}/${mapping.totalColumns}`,
-      })
-      response.end(workbook)
-      return
-    }
-    if (method === 'GET' && path === '/api/exports/receipts.xlsx') {
-      const filters = parseFilters(url.searchParams)
-      const receipts = store.listReceipts(filters).filter(isSettlementEligible)
-      const summary = summarize(receipts, filters)
-      const sheets: SheetSpec[] = [
-        { name: '요약', rows: summaryRows(summary) },
-        { name: '영수증', rows: receiptRows(receipts) },
-      ]
+      const mobileSheets = mobileDraftSheets(receipts, lookup)
+      const sheets: SheetSpec[] =
+        scope === 'legacy'
+          ? mobileSheets
+          : [
+              mobileSheets[0],
+              mobileSheets[1],
+              {
+                name: '상세',
+                rows: [
+                  [...MOBILE_DETAIL_HEADERS, ...SCOPED_MOBILE_DETAIL_HEADERS],
+                  ...scopedMobileDetailRows(receipts, lookup),
+                ],
+              },
+              { name: '정산현황', rows: statusOverviewRows(receipts) },
+            ]
       const workbook = buildXlsx(sheets)
       const label = filters.month ?? 'all'
       response.writeHead(200, {
         ...baseHeaders(),
         'Content-Type': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
         'Content-Length': workbook.length,
-        'Content-Disposition': `attachment; filename="receipts-${label}.xlsx"`,
+        'Content-Disposition': `attachment; filename="receipts-mobile-draft-${label}${scope === 'legacy' ? '' : `-${scope}`}.xlsx"`,
+        'X-Mobile-Mapping-Version': mapping.version,
+        'X-Mobile-Mapped-Columns': `${mapping.confirmedColumns}/${mapping.totalColumns}`,
+        'X-Mobile-Pending-Columns': `${mapping.pendingColumns}/${mapping.totalColumns}`,
+        ...(scope === 'legacy' ? {} : { 'X-Export-Scope': scope }),
+      })
+      response.end(workbook)
+      return
+    }
+    if (method === 'GET' && path === '/api/exports/receipts.xlsx') {
+      const scope = parseExportScope(url.searchParams)
+      const filters = parseFilters(url.searchParams, lookup)
+      const effective = scope !== 'legacy' && scope !== 'current' ? { ...filters, status: undefined } : filters
+      const source = queryReceipts(store, effective, owner)
+      const receipts = selectExportReceipts(source, scope)
+      const summary = summarize(receipts, filters)
+      const sheets: SheetSpec[] =
+        scope === 'legacy'
+          ? [
+              { name: '요약', rows: summaryRows(summary) },
+              { name: '영수증', rows: receiptRows(receipts) },
+            ]
+          : [
+              { name: '요약', rows: summaryRows(summary) },
+              { name: '영수증', rows: receiptRows(receipts) },
+              { name: '상세', rows: scopedDetailRows(receipts, lookup) },
+              { name: '정산현황', rows: statusOverviewRows(receipts) },
+            ]
+      const workbook = buildXlsx(sheets)
+      const label = filters.month ?? 'all'
+      response.writeHead(200, {
+        ...baseHeaders(),
+        'Content-Type': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+        'Content-Length': workbook.length,
+        'Content-Disposition': `attachment; filename="receipts-${label}${scope === 'legacy' ? '' : `-${scope}`}.xlsx"`,
+        ...(scope === 'legacy' ? {} : { 'X-Export-Scope': scope }),
       })
       response.end(workbook)
       return

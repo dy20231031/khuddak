@@ -83,7 +83,7 @@ test('사업자번호와 사번은 비교용으로만 정규화한다', () => {
   assert.equal(normalizeBusinessNo(' 000 00 00000 '), '0000000000')
   assert.equal(normalizeEmployeeNo(' a-2002 '), 'A2002')
   const draft = validateReceiptInput(
-    { ...validInput(), employeeNo: ' a-2002 ', businessNo: '123 45 67890', approvalNo: ' 00001001 ' },
+    { ...validInput(), employeeNo: ' a-2002 ', businessNo: '123 45 67890', approvalNo: ' 00001001 ', companions: [] },
     lookup,
   )
   assert.equal(draft.employeeNo, 'a-2002')
