@@ -190,7 +190,7 @@ function businessNoParts(value: unknown): { original: string; normalized: string
   return { original, normalized }
 }
 
-function validateCompanions(value: unknown, lookup: LookupCatalog): Companion[] {
+function validateCompanions(value: unknown, lookup: LookupCatalog, rawEmployeeNo: string): Companion[] {
   if (value === undefined || value === null) return []
   if (!Array.isArray(value)) {
     throw new ValidationError(422, 'INVALID_COMPANION', 'companions는 배열이어야 합니다.')
@@ -198,6 +198,9 @@ function validateCompanions(value: unknown, lookup: LookupCatalog): Companion[] 
   if (value.length > 50) {
     throw new ValidationError(422, 'INVALID_COMPANION', '동반 인원은 50명 이하여야 합니다.')
   }
+  const payerNormalized = normalizeEmployeeNo(rawEmployeeNo)
+  const internalCompanions = new Set<string>()
+  const externalCompanions = new Set<string>()
   return value.map((candidate, index) => {
     if (!isRecord(candidate)) {
       throw new ValidationError(422, 'INVALID_COMPANION', `companions[${index}] 형식이 올바르지 않습니다.`)
@@ -211,10 +214,21 @@ function validateCompanions(value: unknown, lookup: LookupCatalog): Companion[] 
       if (!employee || !original) {
         throw new ValidationError(422, 'UNKNOWN_COMPANION', `등록되지 않은 동반 사원입니다: ${original}`, { index })
       }
+      const normalized = normalizeEmployeeNo(original)
+      if (normalized === payerNormalized) {
+        throw new ValidationError(422, 'SELF_COMPANION', '결제자 본인은 동반인으로 등록할 수 없습니다.', { index })
+      }
+      if (internalCompanions.has(normalized)) {
+        throw new ValidationError(422, 'DUPLICATE_COMPANION', '같은 동반인을 중복 등록할 수 없습니다.', {
+          index,
+          kind: 'internal',
+        })
+      }
+      internalCompanions.add(normalized)
       return {
         type: 'internal',
         employeeNo: original,
-        normalizedEmployeeNo: normalizeEmployeeNo(original),
+        normalizedEmployeeNo: normalized,
         name: employee.name,
         department: employee.department,
       }
@@ -223,7 +237,16 @@ function validateCompanions(value: unknown, lookup: LookupCatalog): Companion[] 
       if (typeof candidate.name !== 'string' || !candidate.name.trim() || candidate.name.trim().length > 100) {
         throw new ValidationError(422, 'INVALID_COMPANION', `companions[${index}].name은 1~100자여야 합니다.`)
       }
-      return { type: 'external', name: candidate.name.trim() }
+      const name = candidate.name.trim()
+      const normalizedName = name.toLowerCase()
+      if (externalCompanions.has(normalizedName)) {
+        throw new ValidationError(422, 'DUPLICATE_COMPANION', '같은 외부 동반인을 중복 등록할 수 없습니다.', {
+          index,
+          kind: 'external',
+        })
+      }
+      externalCompanions.add(normalizedName)
+      return { type: 'external', name }
     }
     throw new ValidationError(422, 'INVALID_COMPANION', `companions[${index}].type은 internal 또는 external이어야 합니다.`)
   })
@@ -269,7 +292,7 @@ export function validateReceiptInput(input: unknown, lookup: LookupCatalog): Rec
     throw new ValidationError(422, 'UNKNOWN_PROJECT', '프로젝트 목록에서 프로젝트를 확인할 수 없습니다.')
   }
 
-  const companions = validateCompanions(input.companions, lookup)
+  const companions = validateCompanions(input.companions, lookup, rawEmployeeNo)
 
   return {
     employeeNo: rawEmployeeNo,

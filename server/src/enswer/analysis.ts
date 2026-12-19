@@ -1,4 +1,9 @@
 import { normalizeEmployeeNo } from '../normalize.ts'
+import {
+  isSettlementEligibleReceipt as isSharedSettlementEligible,
+  isSettledReceipt as isSharedSettled,
+  matchesSettlementStatus,
+} from '../settlement-scope.ts'
 import type {
   EnswerDataAccess,
   EnswerEmployee,
@@ -111,11 +116,15 @@ export type QueryFilters = {
   projectId?: string
   employeeNo?: string
   department?: string
+  status?: string | null
+  settlementOnly?: boolean | null
 }
 
 export function fetchReceipts(data: EnswerDataAccess, scope: EnswerScope, filters: QueryFilters): EnswerReceipt[] {
   const callFilters: EnswerFilters = {}
   if (filters.month) callFilters.month = filters.month
+  if (typeof filters.status === 'string' && filters.status.trim()) callFilters.status = filters.status.trim()
+  if (filters.settlementOnly === true) callFilters.settlementOnly = true
   if (scope.role === 'employee') {
     // Scope wins over anything else: the data layer is always asked for the session's own employee number only.
     callFilters.employeeNo = normalizeEmployeeNo(scope.employeeNo)
@@ -138,6 +147,13 @@ export function fetchReceipts(data: EnswerDataAccess, scope: EnswerScope, filter
     }
     if (filters.month && String(receipt.paidOn ?? '').slice(0, 7) !== filters.month) return false
     if (filters.projectId && (receipt.projectId ?? null) !== filters.projectId) return false
+    // The shared settlement standard is also used by server summary and exports.
+    if (filters.status && filters.status.trim()) {
+      if (!matchesSettlementStatus(receipt, filters.status)) return false
+    } else if (!isSharedSettlementEligible(receipt)) {
+      return false
+    }
+    if (filters.settlementOnly === true && !isSharedSettled(receipt)) return false
     return true
   })
 }
@@ -221,11 +237,21 @@ export function groupByProject(receipts: EnswerReceipt[], projects: EnswerProjec
     if (!receipt) continue
     const rawId = typeof receipt.projectId === 'string' && receipt.projectId.trim() ? receipt.projectId.trim() : null
     const key = rawId ?? UNASSIGNED_PROJECT_ID
+    const receiptProjectName =
+      typeof receipt.projectName === 'string' && receipt.projectName.trim() ? receipt.projectName.trim() : null
+    const knownName = rawId === null ? undefined : names.get(rawId)
     let group = groups.get(key)
     if (!group) {
-      group = emptyGroup(key, rawId === null ? UNASSIGNED_PROJECT_LABEL : names.get(rawId) ?? rawId)
+      group = emptyGroup(
+        key,
+        rawId === null ? UNASSIGNED_PROJECT_LABEL : knownName ?? receiptProjectName ?? rawId,
+      )
       group.projectId = rawId
       groups.set(key, group)
+    } else if (rawId !== null && !knownName && receiptProjectName && group.name === rawId) {
+      // Prefer a later receipt's project name when the first receipt for this
+      // unknown project did not carry one.
+      group.name = receiptProjectName
     }
     addToGroup(group, receipt)
   }

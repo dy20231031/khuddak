@@ -18,7 +18,13 @@ export type EnswerReceipt = Pick<
   | 'exempt'
   | 'vat'
   | 'expenseAmount'
-> & { workflow: { state: EnswerWorkflowState } }
+> & {
+  workflow: { state: EnswerWorkflowState }
+  settlementEligible?: boolean | null
+  duplicateState?: 'none' | 'suspect' | null
+  duplicateResolution?: 'distinct' | 'duplicate' | null
+  projectName?: string | null
+}
 
 export type EnswerProject = { id: string; name: string }
 export type EnswerEmployee = { employeeNo: string; name: string; department: string }
@@ -27,6 +33,8 @@ export type EnswerFilters = {
   month?: string | null
   employeeNo?: string | null
   department?: string | null
+  status?: string | null
+  settlementOnly?: boolean | null
 }
 
 export type EnswerErpSummary = {
