@@ -85,7 +85,7 @@ function AssistantMessage({
                 <thead>
                   <tr>
                     {table.columns.map((column, colIndex) => (
-                      <th key={`${colIndex}-${column}`} scope="col">
+                      <th key={`${colIndex}-${column}`} scope="col" className={column==='건수'?'enswer-count':undefined}>
                         {column}
                       </th>
                     ))}

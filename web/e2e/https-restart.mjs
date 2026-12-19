@@ -170,7 +170,7 @@ try{
   assert.deepEqual(history.items.map(e=>[e.state,e.reason,e.version]),[
     ['submitted',null,1],['returned',note,2],['submitted',null,3],['approved',null,4]])
   await click(pc,'다시 조회')
-  await see(pc,'승인 완료')
+  await pc.locator('.wide-table tbody tr').filter({hasText:'가상편의점'}).getByText('승인 완료',{exact:true}).waitFor()
   const [sheets,other]=await Promise.all([workbook(pc,'ERP 양식 26열'),workbook(b,'내역 엑셀')])
   assert.equal(sheets[0].rows.length,2)
   assert.equal(other.find(s=>s.name==='영수증').rows.length,1)

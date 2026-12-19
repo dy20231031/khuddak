@@ -57,7 +57,7 @@ function Login({enter}:{enter:(u:User)=>void}){
           <strong>{r==='employee'?'내 영수증':'전표 검토'}<Icon name="next"/></strong>
         </button>)}
       </div>
-      <small className="privacy"><Icon name="admin" size={16}/>이 기기의 로컬 인식기를 사용합니다.</small>
+      <small className="privacy"><Icon name="admin" size={16}/>영수증은 후딱 서버에서 판독합니다.</small>
     </section>:<form className="panel login block" onSubmit={submit}>
       <button type="button" className="link back" onClick={()=>{choose(null);setCode('');setError('')}}><Icon name="back"/>업무 선택</button>
       <h1>{role==='admin'?'관리자':'사원'} 로그인</h1>

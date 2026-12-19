@@ -56,6 +56,7 @@
   .ed-body .enswer-table th,.ed-body .enswer-table td:first-child,.ed-body .enswer-table-title{white-space:normal}
   .ed-body .enswer-table td:first-child{min-width:68px}
   .ed-body .enswer-table th{vertical-align:bottom}
+  .ed-body .enswer-table th.enswer-count{white-space:nowrap}
   .ed-body .enswer-hint{display:none}
   .ed-dock{right:max(12px,env(safe-area-inset-right));bottom:calc(12px + env(safe-area-inset-bottom));gap:8px}
   .ed-window{width:calc(100vw - 24px);height:min(660px,calc(100dvh - 86px - env(safe-area-inset-bottom)));border-radius:16px}

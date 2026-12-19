@@ -1,0 +1,14 @@
+.batch-recovery{border:1px solid #e3c58c;border-radius:12px;padding:14px 16px;background:#fffaf0}
+.batch-recovery h3,.batch-recovery p{color:#79420b}
+.batch-recovery p{margin:6px 0 12px;font-size:14px;line-height:22px}
+.batch-recovery ul{list-style:none;margin:0;padding:0;overflow:auto;max-height:340px}
+.batch-recovery li{display:flex;gap:12px;justify-content:space-between;align-items:center;flex-wrap:wrap;
+  padding:12px 4px;border-top:1px solid #e7dac0}
+.batch-recovery li>div:first-child{flex:1 1 260px;display:grid;gap:4px}
+.batch-recovery .check b{overflow-wrap:anywhere}
+.batch-recovery .actions{gap:8px}
+@media(max-width:760px){
+  .batch-recovery{padding:12px}
+  .batch-recovery .actions,.batch-recovery .section-title button{width:100%}
+  .batch-recovery .btn{padding-inline:10px}
+}
