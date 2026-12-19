@@ -17,10 +17,14 @@ export type Scan = Evidence & {
   voucherNo?: string|null
   location: string
   preview?: string
+  snippets?: Partial<Record<'total'|'taxableSupply'|'exempt'|'vat',string>>
+  file?: string
   fingerprint?: string
   warning?: string
   corrected?: boolean
   source?: string
+  selectedId?: string
+  original?: Evidence & {merchantName:string|null;city?:string|null}
   employee?: Evidence & {merchantName:string}
 }
 export type Transaction = Evidence & {
@@ -206,13 +210,14 @@ export function reconcile(scans:Scan[], ledger:Line[], coverage=true) {
   const picks=scans.map(s=>{
     if(s.fingerprint) seen.set(s.fingerprint,(seen.get(s.fingerprint)??0)+1)
     const ranked=tx.filter(r=>!s.voucherNo || r.voucherNo===s.voucherNo)
-      .map(r=>candidate(s,r)).filter(c=>c.score>=4).sort((a,b)=>b.score-a.score)
+      .map(r=>candidate(s,r)).filter(c=>c.score>=4||c.row.id===s.selectedId).sort((a,b)=>b.score-a.score)
     const top=ranked[0]
-    const plausible=ranked.filter(c=>c.strong && top.score-c.score<3)
+    const selected=ranked.find(c=>c.row.id===s.selectedId)
+    const plausible=selected?[selected]:ranked.filter(c=>c.strong && top.score-c.score<3)
     for(const c of plausible) considered.add(c.row.id)
-    const pick=top?.strong && plausible.length===1 ? top : null
+    const pick=selected??(top?.strong && plausible.length===1 ? top : null)
     if(pick) claimed.set(pick.row.id,(claimed.get(pick.row.id)??0)+1)
-    return {s,pick,candidates:ranked.slice(0,4),ambiguous:plausible.length>1}
+    return {s,pick,candidates:selected?[selected,...ranked.filter(c=>c!==selected)].slice(0,4):ranked.slice(0,4),ambiguous:plausible.length>1}
   })
   function assess(s:Scan|null, row:Transaction|null, candidates:ReturnType<typeof candidate>[], ambiguous=false) {
     const fields=fieldsFor(s,row)

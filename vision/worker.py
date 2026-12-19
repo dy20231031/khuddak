@@ -37,7 +37,8 @@ def engine(warmup=False):
     ocr = RapidOCR(params=settings)
 
     def recognize(image):
-        result = ocr(cv2.cvtColor(np.array(image), cv2.COLOR_RGB2BGR))
+        result = ocr(cv2.cvtColor(np.array(image), cv2.COLOR_RGB2BGR),
+                     use_det=True, use_cls=True, use_rec=True)
         if not result.txts:
             return []
         words = []
@@ -48,6 +49,15 @@ def engine(warmup=False):
             words.append(Word(txt, float(confidence), int(xs.min()), int(ys.min()),
                               int(xs.max()), int(ys.max())))
         return words
+
+    def text_line(image):
+        result = ocr(cv2.cvtColor(np.array(image), cv2.COLOR_RGB2BGR),
+                     use_det=False, use_cls=False, use_rec=True)
+        if not result.txts:
+            return '', 0.0
+        return result.txts[0], float(result.scores[0])
+
+    recognize.line = text_line
     return recognize
 
 
@@ -67,7 +77,7 @@ def crops(image, evidence):
 
 def analyze(content, fmt, read):
     from documents import pictures, DocumentError, MAX_ITEMS
-    from fields import extract
+    from fields import extract, recover_labels
     from layout import regions
     count = 0
     for pic in pictures(content, fmt):
@@ -75,7 +85,7 @@ def analyze(content, fmt, read):
         for image, words, suffix in regions(pic.image, read, pic.multi):
             if count >= MAX_ITEMS:
                 raise DocumentError('영수증이 180건을 넘습니다. 원본을 나누어 실행해 주세요.')
-            values, evidence = extract(words)
+            values, evidence = extract(recover_labels(image, words, getattr(read, 'line', None)))
             digest = hashlib.sha256(image.tobytes())
             values.update(location=pic.location + suffix, fingerprint=digest.hexdigest(),
                           snippets=crops(image, evidence), source='로컬 OCR')

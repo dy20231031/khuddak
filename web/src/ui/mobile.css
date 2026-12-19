@@ -65,6 +65,7 @@
 .kd-right { justify-items: end; text-align: right; }
 .kd-badge { border-radius: 99px; padding: 0 8px; font-size: 13px; line-height: 22px; color: #8a4009; background: #fef3c7; }
 .kd-badge[data-done=true] { color: #116530; background: #dcfce7; }
+.kd-badge[data-sent=true] { color: #003b90; background: #dbeafe; }
 .kd-mobile .kd-empty { padding-top: 8px; font-size: 16px; color: #334155; }
 .kd-mobile .kd-summary { display: grid; grid-template-columns: 1fr 2fr; margin: 16px 0 20px; }
 .kd-summary div + div { border-left: 1px solid #c9d5e5; padding-left: 16px; }

@@ -1,0 +1,30 @@
+services:
+  khuddak:
+    build:
+      context: ..
+    environment:
+      KHUDDAK_PUBLIC_ORIGIN: ${KHUDDAK_PUBLIC_ORIGIN:?Set an HTTPS origin}
+    ports:
+      - "${KHUDDAK_PUBLISH_IP:-127.0.0.1}:${KHUDDAK_PUBLISH_PORT:-8443}:8787"
+    volumes:
+      - type: volume
+        source: submission-data
+        target: /data
+      - type: bind
+        source: ${KHUDDAK_TLS_CERT:?Set the absolute certificate path}
+        target: /etc/khuddak/fullchain.pem
+        read_only: true
+      - type: bind
+        source: ${KHUDDAK_TLS_KEY:?Set the absolute key path}
+        target: /etc/khuddak/privkey.pem
+        read_only: true
+    read_only: true
+    tmpfs:
+      - /tmp:rw,nosuid,nodev,size=128m
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    init: true
+    restart: unless-stopped
+    stop_grace_period: 2m
+volumes:
+  submission-data:
