@@ -6,9 +6,11 @@ import {Alert,Exports,Flag,Icon,InfoFields,Month,unbalanced,useObjectURL} from '
 import type {Scan} from '../core/ledger'
 import {WorkflowLog} from './WorkflowLog'
 import {OriginalViewer} from './OriginalViewer'
+import {PhotoChoice,PhotoReview,hasReceiptInput,type PhotoRead} from './PhotoChoice'
 import './employee-month.css'
 
 type Stage='home'|'history'|'photo'|'amount'|'usage'
+type PhotoAction='scan'|'manual'
 const blank=(employeeNo:string):Draft=>({employeeNo,merchantName:'',businessNo:null,paidOn:null,approvalNo:null,
   total:null,taxableSupply:null,exempt:null,vat:null,projectId:null,purposeAccount:null,purposeSubAccount:null,companions:[]})
 const needsCheck=(r:Receipt)=>r.workflow?.state==='returned'||r.workflow?.state!=='approved'&&
@@ -65,7 +67,9 @@ export function EmployeeApp({user,settings}:{user:Employee;settings:Settings}){
   const camera=useRef<HTMLInputElement>(null),picker=useRef<HTMLInputElement>(null)
   const controller=useRef<AbortController|null>(null)
   const locked=useRef(false),key=useRef(crypto.randomUUID())
-  const photoReturn=useRef<{stage:'amount'|'usage';file?:File;origin:string;approval:boolean;key:typeof key.current}|null>(null)
+  const photoReturn=useRef<{stage:'amount'|'usage';file?:File;origin:string;approval:boolean;key:typeof key.current;error:string}|null>(null)
+  const [photoAction,setPhotoAction]=useState<PhotoAction|null>(null)
+  const [photoRead,setPhotoRead]=useState<PhotoRead|null>(null)
   const selection=useRef(0)
   const [preparing,prepare]=useState(false)
   const image=useObjectURL(file)
@@ -133,13 +137,14 @@ export function EmployeeApp({user,settings}:{user:Employee;settings:Settings}){
     }catch(e){setProjects([]);setProjectMessage(reason(e))}finally{setSearching(false)}
   }
   function go(to:Stage){
-    if(to!=='photo'){selection.current++;prepare(false);photoReturn.current=null}
+    if(to!=='photo'){selection.current++;prepare(false);photoReturn.current=null;setPhotoAction(null)}
     setStage(to);setError('');inform('');setRemove(false)
     document.querySelector('.workspace')?.scrollTo({top:0})
     window.scrollTo({top:0})
   }
   function reset(r?:Receipt){
     selection.current++;prepare(false);photoReturn.current=null
+    setPhotoAction(null);setPhotoRead(null);setProjectQuery('');setProjectMessage('')
     controller.current?.abort();controller.current=null;edit(r);setReading(false);setFile(undefined);setOrigin('')
     setDraft(r?toDraft(r):blank(user.employeeNo));setExternal('');findPeople('');approve(false);setConflict(false)
     key.current=crypto.randomUUID()
@@ -147,7 +152,7 @@ export function EmployeeApp({user,settings}:{user:Employee;settings:Settings}){
   function start(){reset();go('photo')}
   function changePhoto(){
     if(working||reading||editing||(stage!=='amount'&&stage!=='usage'))return
-    photoReturn.current={stage,file,origin,approval,key:key.current}
+    photoReturn.current={stage,file,origin,approval,key:key.current,error}
     go('photo')
   }
   function leavePhoto(){
@@ -155,7 +160,7 @@ export function EmployeeApp({user,settings}:{user:Employee;settings:Settings}){
     if(!previous){reset();go('home');return}
     controller.current?.abort();controller.current=null;setReading(false)
     setFile(previous.file);setOrigin(previous.origin);approve(previous.approval);key.current=previous.key
-    go(previous.stage)
+    go(previous.stage);setError(previous.error)
   }
   function clearFilters(){search('');filterBy('all')}
   function changeMonth(value:string){
@@ -182,6 +187,25 @@ export function EmployeeApp({user,settings}:{user:Employee;settings:Settings}){
     }catch(e){if(selection.current===request)setError(reason(e))}
     finally{if(selection.current===request)prepare(false)}
   }
+  function acceptPhoto(action:PhotoAction,choice?:'same'|'new'){
+    const previous=photoReturn.current
+    // 같은 이름의 파일도 다른 영수증일 수 있다. 미리보기만 바꾼 동안은 원래 입력으로 돌아갈 수 있다.
+    const changed=previous&&file&&file!==previous.file
+    if(changed&&!reading&&!choice&&(hasReceiptInput(draft)||external||personQuery||projectQuery||previous.approval)){
+      setPhotoAction(action)
+      return
+    }
+    setPhotoAction(null)
+    if(choice==='new'){
+      // 이전 사진과 등록 키까지 비우고 지금 선택한 파일만 새 초안에 연결한다.
+      reset()
+      setFile(file)
+    }
+    if(action==='manual'){
+      if(changed)setPhotoRead(null)
+      manual()
+    }else void analyze(!!previous&&choice!=='new')
+  }
   async function analyze(retry=false){
     if(!file||reading)return
     const request=new AbortController()
@@ -203,12 +227,13 @@ export function EmployeeApp({user,settings}:{user:Employee;settings:Settings}){
         }))}))
         key.current=crypto.randomUUID();approve(false)
       }else patch(read)
+      setPhotoRead(retry?read:null)
       setOrigin((file.name==='sample.png'?'합성 사진 · ':'')+'로컬 OCR 판독')
       go('amount')
       if(warning)setError(warning)
     }catch(e){
       if(request===controller.current){
-        go('amount');setOrigin('직접 입력')
+        go('amount');setOrigin('직접 입력');setPhotoRead(null)
         setError(reason(e)+' 사진은 유지했습니다. 아래에서 입력을 계속하세요.')
       }
     }finally{
@@ -286,11 +311,12 @@ export function EmployeeApp({user,settings}:{user:Employee;settings:Settings}){
       <Icon name="scan" size={54}/><span>한 장씩, 네 모서리가 보이게</span>
       <button type="button" onClick={()=>picker.current?.click()}><Icon name="upload"/>사진 파일 선택</button>
     </div>} onBack={leavePhoto} onShoot={()=>camera.current?.click()}
-    onConfirm={file?()=>void analyze(!!photoReturn.current):undefined} busy={reading||preparing} error={error}/>
-    {photoReturn.current&&<p className="hint">기존 입력은 유지하고 빈칸만 인식합니다. 이전을 누르면 사진 변경을 취소합니다.</p>}
+    onConfirm={file?()=>acceptPhoto('scan'):undefined} busy={reading||preparing} error={error}/>
+    {photoReturn.current&&<p className="hint">이전을 누르면 사진 변경을 취소하고 기존 입력으로 돌아갑니다.</p>}
+    {photoAction&&<PhotoChoice draft={draft} onChoose={choice=>acceptPhoto(photoAction,choice)} onCancel={leavePhoto}/>}
     <div className="capture-options actions">
       <button className="btn" disabled={reading||preparing} onClick={()=>picker.current?.click()}>{file?'다른 사진 선택':'앨범에서 선택'}</button>
-      <button className="btn" disabled={preparing} onClick={manual}>{reading?'인식 중단 후 직접 입력':'직접 입력'}</button>
+      <button className="btn" disabled={preparing} onClick={()=>acceptPhoto('manual')}>{reading?'인식 중단 후 직접 입력':'직접 입력'}</button>
       {!file&&<button className="link" disabled={preparing} onClick={()=>void choose(demoPhoto())}>합성 사진 체험</button>}
     </div>
   </div>
@@ -368,6 +394,7 @@ export function EmployeeApp({user,settings}:{user:Employee;settings:Settings}){
         <Alert>{error}</Alert>
         {conflict&&<button className="btn" disabled={working} onClick={latest}><Icon name="reset"/>최신 내역 다시 보기</button>}
         {stage==='amount'?<>
+          {photoRead&&<PhotoReview draft={draft} read={photoRead}/>}
           {!approved&&<p className="hint">인식한 항목은 원본과 비교하세요. 빈칸은 미확인으로 저장됩니다.</p>}
           <fieldset className="block form-section" disabled={approved}><InfoFields value={draft} change={patch}/></fieldset>
           {duplicate&&<Alert>같은 승인번호·사업자번호·결제일의 등록 내역이 있습니다.</Alert>}

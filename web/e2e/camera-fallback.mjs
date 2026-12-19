@@ -13,6 +13,13 @@ const field=(p,name)=>p.getByLabel(name,{exact:true})
 const click=(p,name)=>button(p,name).click()
 const see=(p,text)=>p.getByText(text,{exact:true}).first().waitFor()
 const caption='첨부 영수증 미리보기',original='영수증 원본'
+const receiptA={merchantName:'합성 문구점',approvalNo:'00001234',businessNo:'000-00-10001',paidOn:'2026-12-19',
+  total:16000,taxableSupply:14000,exempt:600,vat:1400}
+const receiptB={merchantName:'합성 식당',approvalNo:'00005678',businessNo:'999-99-99999',paidOn:'2026-12-18',
+  total:24000,taxableSupply:20000,exempt:2000,vat:2000}
+const purpose={'프로젝트':'SYN','계정과목':'SYN-COST','계정세목':'SYN-SUB'}
+const fields={'거래처':'merchantName','사업자등록번호':'businessNo','승인번호':'approvalNo','결제일':'paidOn',
+  '총 결제금액':'total','과세 공급가액':'taxableSupply','면세 금액':'exempt','부가세':'vat'}
 const browser=await chromium.launch({channel:process.env.KHUDDAK_TEST_BROWSER||'msedge',headless:true})
 
 async function choose(p,name,camera,file){
@@ -38,7 +45,7 @@ async function sample(p,width){
     ctx.fillStyle='white'
     ctx.fillRect(0,0,w,240)
     ctx.fillStyle='navy'
-    ctx.fillText('SYNTHETIC '+w,10,30)
+    ctx.fillText(w===140?'SYNTHETIC 16,000':'SYNTHETIC 24,000',10,30)
     return canvas.toDataURL('image/png').split(',')[1]
   },width)
   return {name:'capture.png',mimeType:'image/png',buffer:Buffer.from(bytes,'base64')}
@@ -73,7 +80,25 @@ async function delayedReplacement(p,file){
   }))
 }
 
-async function exercise(width){
+async function decide(p,intent,choice){
+  await click(p,intent)
+  const dialog=p.getByRole('dialog',{name:'새 사진은 어떤 영수증인가요?'})
+  await dialog.waitFor()
+  assert.equal(await dialog.getByRole('button').count(),3)
+  for(const label of ['같은 영수증 재촬영','새로운 영수증 등록','취소'])assert.ok(await button(dialog,label).isVisible())
+  assert.ok(await dialog.evaluate(d=>d.matches(':modal')&&d.scrollWidth<=d.clientWidth+1))
+  if(choice==='Escape')await p.keyboard.press('Escape')
+  else await click(dialog,choice)
+  await dialog.waitFor({state:'detached'})
+}
+
+async function setPurpose(p){
+  for(const [name,value] of Object.entries(purpose))await field(p,name).selectOption(value)
+  await field(p,'외부 동반자').fill('합성 동반자')
+  await click(p,'추가')
+}
+
+async function exercise(width,mode='retake'){
   const began=performance.now()
   const ctx=await browser.newContext({serviceWorkers:'block',isMobile:true,hasTouch:true,locale:'ko-KR',
     timezoneId:'Asia/Seoul',viewport:{width,height:width===360?780:844}})
@@ -91,13 +116,17 @@ async function exercise(width){
         if(path==='/api/session')return json({user})
         if(path==='/api/settings')return json({profile:'submission',enswer:false,provider:{enabled:false}})
         if(path==='/api/lookups/projects')return json({items:[{id:'SYN',name:'합성 프로젝트',active:true}]})
-        if(['/api/receipts','/api/lookups/accounts','/api/lookups/employees'].includes(path))return json({items:[]})
+        if(path==='/api/lookups/accounts')return json({items:[{account:'SYN-COST',name:'합성 계정',
+          subAccounts:[{subAccount:'SYN-SUB',name:'합성 세목'}]}]})
+        if(path==='/api/lookups/employees')return json({items:[{employeeNo:'1002',name:'합성 직원',department:'합성 부서'}]})
+        if(path==='/api/receipts')return json({items:[]})
       }
       if(path==='/api/vision'&&req.method()==='POST'){
         ocr.push(req.postDataBuffer())
-        const receipt={merchantName:'덮어쓰기 금지',approvalNo:'00005678',businessNo:'999-99-99999',
-          paidOn:'2001-01-01',total:999,vat:200,taxableSupply:799,exempt:100}
-        const end=width===360?{type:'error',message:'모의 판독 중단'}:{type:'done',count:1}
+        const initial=mode!=='retake'&&ocr.length===1
+        const receipt=initial?{...receiptA,warning:'합성 첫 사진 판독 확인'}:
+          mode==='retake'?receiptB:{...receiptB,approvalNo:null}
+        const end=!initial&&width===360?{type:'error',message:'모의 판독 중단'}:{type:'done',count:1}
         return route.fulfill({contentType:'application/x-ndjson',
           body:[{type:'receipt',receipt},end].map(e=>JSON.stringify(e)+'\n').join('')})
       }
@@ -107,7 +136,7 @@ async function exercise(width){
           bytes:Buffer.from(await form.get('image').arrayBuffer())})
         // No write ever leaves the browser harness. Compare request keys on
         // either side of a discarded replacement before accepting the last.
-        if(writes.length<3)return json({error:{message:'합성 저장 보류 '+writes.length}},503)
+        if(writes.length<(mode==='retake'?3:2))return json({error:{message:'합성 저장 보류 '+writes.length}},503)
         return json({receipt:{id:'synthetic'}},201)
       }
     }
@@ -116,6 +145,15 @@ async function exercise(width){
   })
   await p.goto(origin)
   const a=await sample(p,140),b=await sample(p,180)
+  if(mode==='retake')await retake(p,width,a,b,writes,ocr)
+  else await newReceipt(p,width,a,b,writes,ocr,mode)
+  assert.deepEqual(errors,[])
+  await ctx.close()
+  console.log('PASS',width+'px',mode,ocr.length+'회 모의 OCR · '+writes.length+'회 모의 등록',
+    ((performance.now()-began)/1000).toFixed(2)+'s')
+}
+
+async function retake(p,width,a,b,writes,ocr){
   await choose(p,'앨범에서 선택',false)
   await button(p,'영수증 촬영하기').waitFor()
   if(width===360){
@@ -128,8 +166,8 @@ async function exercise(width){
     await image(p,caption,140)
     await click(p,'직접 입력')
   }
-  const values={'거래처':'합성 문구점','사업자등록번호':'000-00-10001','결제일':'2026-12-19','총 결제금액':'10000',
-    '승인번호':width===360?'00001234':'','과세 공급가액':'10000','면세 금액':'0','부가세':'0'}
+  const values={'거래처':'합성 문구점','사업자등록번호':'000-00-10001','결제일':'2026-12-19','총 결제금액':'16000',
+    '승인번호':width===360?'00001234':'','과세 공급가액':'16000','면세 금액':'0','부가세':'0'}
   for(const [k,v] of Object.entries(values))await field(p,k).fill(v)
   const retained=async()=>{
     for(const [k,v] of Object.entries(values))assert.equal(await field(p,k).inputValue(),v,k)
@@ -150,13 +188,11 @@ async function exercise(width){
   await choose(p,'다른 사진 선택',false,{name:'other.pdf',mimeType:'application/pdf',buffer:Buffer.from('mock')})
   await see(p,'JPG, PNG 또는 WebP 사진을 선택하세요.')
   assert.equal(await image(p,caption,140),second)
-  await click(p,'직접 입력')
+  await decide(p,'직접 입력','같은 영수증 재촬영')
   await retained()
   await image(p,original,140)
   await click(p,'사용 정보 입력')
-  await field(p,'프로젝트').selectOption('SYN')
-  await field(p,'외부 동반자').fill('합성 동반자')
-  await click(p,'추가')
+  await setPurpose(p)
   const confirmed=p.getByRole('checkbox')
   await confirmed.check()
   await click(p,'등록 완료')
@@ -166,8 +202,12 @@ async function exercise(width){
   await image(p,caption,180)
   await click(p,'← 이전')
   if(width===390)await delayedReplacement(p,b)
+  await click(p,'사진 변경')
+  await choose(p,'다른 사진 선택',false,b)
+  await image(p,caption,180)
+  await decide(p,width===360?'직접 입력':'이 사진 사용','취소')
   await image(p,original,140)
-  assert.equal(await field(p,'프로젝트').inputValue(),'SYN')
+  for(const [name,value] of Object.entries(purpose))assert.equal(await field(p,name).inputValue(),value)
   assert.ok(await confirmed.isChecked())
   assert.equal(ocr.length,0)
   await click(p,'등록 완료')
@@ -179,15 +219,31 @@ async function exercise(width){
   await click(p,'사진 변경')
   await choose(p,width===360?'다시 촬영':'다른 사진 선택',width===360,b)
   await image(p,caption,180)
-  await click(p,'이 사진 사용')
+  await decide(p,'이 사진 사용','같은 영수증 재촬영')
   await image(p,original,180)
   if(width===360)await p.getByRole('alert').filter({hasText:'사진은 유지했습니다'}).waitFor()
-  else values['승인번호']='00005678'
+  else{
+    values['승인번호']='00005678'
+    const review=p.getByRole('alert').filter({hasText:'새 판독과 다른 항목'})
+    await review.waitFor()
+    await see(review,'입력 16,000원')
+    await see(review,'판독 24,000원')
+    for(const name of Object.keys(fields))assert.equal(await review.getByText(name,{exact:true}).count(),name==='승인번호'?0:1)
+    await field(p,'사업자등록번호').fill('9999999999')
+    assert.equal(await review.getByText('사업자등록번호',{exact:true}).count(),0)
+    await field(p,'사업자등록번호').fill(values['사업자등록번호'])
+    await click(p,'사진 변경')
+    await choose(p,'다른 사진 선택',false,a)
+    await image(p,caption,140)
+    await decide(p,'직접 입력','Escape')
+    await image(p,original,180)
+    await see(review,'판독 24,000원')
+  }
   await retained()
   assert.equal(ocr.length,1)
   assert.ok(b.buffer.equals(ocr[0]))
   await click(p,'사용 정보 입력')
-  assert.equal(await field(p,'프로젝트').inputValue(),'SYN')
+  for(const [name,value] of Object.entries(purpose))assert.equal(await field(p,name).inputValue(),value)
   assert.equal(await confirmed.isChecked(),false)
   await confirmed.check()
   await click(p,'등록 완료')
@@ -199,13 +255,70 @@ async function exercise(width){
   assert.equal(writes[2].metadata.vat,0)
   assert.equal(writes[2].metadata.projectId,'SYN')
   assert.deepEqual(writes[2].metadata.companions,[{type:'external',name:'합성 동반자'}])
-  assert.deepEqual(errors,[])
-  await ctx.close()
-  console.log('PASS',width+'px','선택 취소·재선택·교체·등록 키',width===360?'모의 오류 후 입력 유지':'모의 판독 빈칸 보완',
-    ((performance.now()-began)/1000).toFixed(2)+'s')
+  assert.equal(writes[2].metadata.total,16000)
+  assert.equal(writes[2].metadata.purposeAccount,'SYN-COST')
+  assert.equal(writes[2].metadata.purposeSubAccount,'SYN-SUB')
+}
+
+async function newReceipt(p,width,a,b,writes,ocr,mode){
+  await choose(p,'앨범에서 선택',false,a)
+  await image(p,caption,140)
+  await click(p,'이 사진 사용')
+  await see(p,'합성 첫 사진 판독 확인')
+  for(const [name,k] of Object.entries(fields))assert.equal(await field(p,name).inputValue(),String(receiptA[k]))
+  await click(p,'사용 정보 입력')
+  await setPurpose(p)
+  await field(p,'내부 사원 검색').fill('합성 직원')
+  await click(p,'합성 직원 · 합성 부서')
+  await see(p,'본인 제외 2명')
+  const confirmed=p.getByRole('checkbox')
+  await confirmed.check()
+  await click(p,'등록 완료')
+  await see(p,'합성 저장 보류 1')
+  assert.ok(a.buffer.equals(writes[0].bytes)&&a.buffer.equals(ocr[0]))
+  assert.equal(writes[0].metadata.total,16000)
+  assert.equal(writes[0].metadata.companions.length,2)
+  await field(p,'내부 사원 검색').fill('이전 검색')
+  await field(p,'외부 동반자').fill('추가 전 입력')
+  await click(p,'이전')
+  await click(p,'이전')
+  await choose(p,'다른 사진 선택',false,b)
+  await image(p,caption,180)
+  const scan=mode==='new-scan'
+  await decide(p,scan?'이 사진 사용':'직접 입력','새로운 영수증 등록')
+  await image(p,original,180)
+  const success=scan&&width===390
+  await see(p,success?'로컬 OCR 판독':'직접 입력')
+  const alerts=p.locator('.entry').getByRole('alert')
+  if(scan&&!success)await alerts.filter({hasText:'사진은 유지했습니다'}).waitFor()
+  assert.equal(await alerts.count(),scan&&!success?1:0)
+  assert.equal(ocr.length,scan?2:1)
+  if(scan)assert.ok(b.buffer.equals(ocr[1]))
+  for(const [name,k] of Object.entries(fields)){
+    // A partial scan cannot supply the old approval number. A failed scan
+    // must leave no data from either the previous photo or a partial response.
+    const expected=success&&k!=='approvalNo'?String(receiptB[k]):''
+    assert.equal(await field(p,name).inputValue(),expected,name)
+    if(!expected)await field(p,name).fill(String(receiptB[k]))
+  }
+  await click(p,'사용 정보 입력')
+  for(const name of [...Object.keys(purpose),'내부 사원 검색','외부 동반자'])assert.equal(await field(p,name).inputValue(),'',name)
+  await see(p,'본인 제외 0명')
+  assert.equal(await confirmed.isChecked(),false)
+  assert.ok(await button(p,'등록 완료').isDisabled())
+  await confirmed.check()
+  await click(p,'등록 완료')
+  await see(p,'영수증을 등록했습니다.')
+  assert.equal(writes.length,2)
+  assert.ok(writes[1].key&&writes[1].key!==writes[0].key)
+  assert.ok(b.buffer.equals(writes[1].bytes))
+  assert.deepEqual(writes[1].metadata,{...receiptB,employeeNo:user.employeeNo,
+    purposeAccount:null,purposeSubAccount:null,projectId:null,companions:[]})
 }
 
 try{
   for(const width of [360,390])await exercise(width)
+  await exercise(390,'new-manual')
+  for(const width of [360,390])await exercise(width,'new-scan')
   console.log('Edge 모바일 모의 · 실제 API 요청 0건 · 실기기 및 카메라 권한 미검증')
 }finally{await browser.close()}
