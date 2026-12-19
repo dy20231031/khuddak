@@ -80,6 +80,7 @@ export type ReceiptFilters = {
   to?: string | null
   projectId?: string | null
   participant?: string | null
+  member?: string | null
   status?: string | null
 }
 
@@ -521,6 +522,16 @@ export class SqliteStore {
         receipt.companions.some(
           (companion) => companion.type === 'internal' && companion.normalizedEmployeeNo === wanted,
         ),
+      )
+    }
+    if (filters.member) {
+      const wanted = normalizeEmployeeNo(filters.member)
+      receipts = receipts.filter(
+        (receipt) =>
+          receipt.employeeNormalized === wanted ||
+          receipt.companions.some(
+            (companion) => companion.type === 'internal' && companion.normalizedEmployeeNo === wanted,
+          ),
       )
     }
     return receipts

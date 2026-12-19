@@ -240,6 +240,8 @@ function parseFilters(searchParams: URLSearchParams, lookup: LookupCatalog): Rec
   if (participantRaw) {
     filters.participant = participantRaw.toLowerCase() === 'me' ? 'me' : normalizeEmployeeNo(participantRaw)
   }
+  const memberRaw = (searchParams.get('member') ?? '').trim()
+  if (memberRaw) filters.member = normalizeEmployeeNo(memberRaw)
   return filters
 }
 
@@ -509,14 +511,25 @@ export function createApp(options: AppOptions) {
     const owner = scope?.role === 'employee' ? normalizeEmployeeNo(scope.employeeNo) : null
     const participantRaw = (url.searchParams.get('participant') ?? '').trim()
     const participantSelf = participantRaw.toLowerCase() === 'me'
+    const memberRaw = (url.searchParams.get('member') ?? '').trim()
     const refuse = () => { throw new ValidationError(403, 'FORBIDDEN', '이 계정으로 접근할 수 없습니다.') }
     if (owner !== null) {
       if (!owner || path.startsWith('/api/erp/') || path.startsWith('/api/reviews')) refuse()
       const requested = url.searchParams.get('employeeNo')
       if (requested && normalizeEmployeeNo(requested) !== owner) refuse()
       if (participantRaw && !participantSelf) refuse()
+      // member is an administrator-only combined payer/participant lookup.
+      if (memberRaw) refuse()
       if (participantSelf) {
         if (method !== 'GET' || path.startsWith('/api/exports/')) refuse()
+        // Prevent a participant from probing the payer's identity via personal filters.
+        if (
+          requested ||
+          (url.searchParams.get('employeeName') ?? '').trim() ||
+          (url.searchParams.get('department') ?? '').trim()
+        ) {
+          refuse()
+        }
         url.searchParams.delete('employeeNo')
       } else {
         url.searchParams.set('employeeNo', owner)
@@ -540,6 +553,9 @@ export function createApp(options: AppOptions) {
     }
     if (scope?.role === 'admin' && participantSelf) {
       throw new ValidationError(422, 'INVALID_PARTICIPANT_FILTER', '관리자는 participant에 사번을 지정해야 합니다.')
+    }
+    if (scope?.role === 'admin' && memberRaw.toLowerCase() === 'me') {
+      throw new ValidationError(422, 'INVALID_MEMBER_FILTER', '관리자는 member에 사번을 지정해야 합니다.')
     }
     if (scope?.role === 'admin' && method !== 'GET' && path.startsWith('/api/receipts')) refuse()
 

@@ -69,14 +69,10 @@ export function participantReceiptView(receipt: ReceiptRecord, lookup: LookupCat
     projectId: receipt.projectId,
     projectName: projectNameOf(receipt, lookup),
     participationRole: 'participant' as const,
+    participationLabel: '동반 참여' as const,
     settlementEligible: isSettlementEligibleReceipt(receipt),
     settlementLabel: receiptSettlementLabel(receipt),
     workflow: { state: receipt.workflow.state },
-    payer: {
-      employeeNo: receipt.employeeNo,
-      employeeName: receipt.employeeName,
-      department: receipt.department,
-    },
   }
 }
 

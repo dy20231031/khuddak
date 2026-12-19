@@ -302,21 +302,27 @@ test('프로젝트·사번·이름·부서·기간·상태 복합 필터와 결�
   assert.equal(mine.body.count, 1)
   const minimal = mine.body.items[0]
   assert.deepEqual(
-    [minimal.id, minimal.total, minimal.expenseAmount, minimal.projectName, minimal.participationRole, minimal.workflow.state],
-    [id, 16000, 15000, '합성 프로젝트 알파', 'participant', 'approved'],
+    [minimal.id, minimal.total, minimal.expenseAmount, minimal.projectName, minimal.participationRole, minimal.participationLabel, minimal.workflow.state],
+    [id, 16000, 15000, '합성 프로젝트 알파', 'participant', '동반 참여', 'approved'],
   )
+  assert.equal(Object.hasOwn(minimal, 'payer'), false)
   for (const forbidden of ['image', 'approvalNo', 'businessNo', 'companions', 'purposeAccount', 'purposeSubAccount', 'employeeNo', 'createdAt', 'reason', 'version']) {
     assert.equal(Object.hasOwn(minimal, forbidden), false, `참여자 응답에 ${forbidden} 필드가 없어야 합니다`)
   }
   assert.equal(Object.hasOwn(minimal.workflow, 'reason'), false)
   assert.equal(Object.hasOwn(minimal.workflow, 'version'), false)
   const minimalText = JSON.stringify(mine.body)
-  for (const secret of ['합성외부인민감', '777-77-77777', '88990011', 'SYN-EXP-01-01']) {
+  for (const secret of ['합성외부인민감', '777-77-77777', '88990011', 'SYN-EXP-01-01', '합성직원 하나', '합성개발1팀']) {
     assert.ok(!minimalText.includes(secret), `참여자 응답에 민감 값이 노출되면 안 됩니다: ${secret}`)
   }
   assert.equal((await getJson(baseUrl, `/receipts/${id}?participant=me`, 'A-2002')).body.receipt.total, 16000)
   assert.equal((await get(baseUrl, `/receipts/${id}/image?participant=me`, 'A-2002')).status, 404)
   assert.equal((await getJson(baseUrl, '/receipts?participant=1001', 'A-2002')).status, 403)
+  assert.equal((await getJson(baseUrl, '/receipts?participant=me&employeeName=' + encodeURIComponent('하나'), 'A-2002')).status, 403)
+  assert.equal((await getJson(baseUrl, '/receipts?participant=me&department=' + encodeURIComponent('합성개발1팀'), 'A-2002')).status, 403)
+  assert.equal((await getJson(baseUrl, '/receipts?participant=me&employeeNo=1001', 'A-2002')).status, 403)
+  assert.equal((await getJson(baseUrl, '/receipts?member=1001', 'A-2002')).status, 403)
+  assert.equal((await getJson(baseUrl, '/exports/receipts.xlsx?month=2026-12&member=1001', 'A-2002')).status, 403)
   assert.equal((await get(baseUrl, '/exports/receipts.xlsx?month=2026-12&participant=me', 'A-2002')).status, 403)
 
   const mySummary = await getJson(baseUrl, '/summary?participant=me', 'A-2002')
@@ -334,7 +340,38 @@ test('프로젝트·사번·이름·부서·기간·상태 복합 필터와 결�
 
   // Participant filter is admin-only by explicit employee number.
   assert.equal((await get(baseUrl, '/summary?participant=me')).status, 422)
+  assert.equal((await get(baseUrl, '/summary?member=me')).status, 422)
   assert.equal((await getJson(baseUrl, '/summary?month=2026-12')).body.participations[0].employeeNo, 'A-2002')
+
+  // Combined member lookup: administrator finds the receipt once as either payer or internal companion.
+  for (const [member, expected] of [['1001', 1], ['A-2002', 1], ['a2002', 1], ['2003', 0]] as const) {
+    const listed = await getJson(baseUrl, '/receipts?month=2026-12&member=' + encodeURIComponent(member))
+    assert.equal(listed.status, 200)
+    assert.equal(listed.body.count, expected, `member=${member}`)
+    if (expected === 1) assert.equal(listed.body.items[0].id, id)
+  }
+  const memberSummary = await getJson(baseUrl, '/summary?month=2026-12&member=A-2002')
+  assert.equal(memberSummary.body.filters.member, 'A2002')
+  assert.equal(memberSummary.body.total.receiptCount, 1)
+  assert.equal(memberSummary.body.total.totalAmount, 16000)
+  assert.equal(memberSummary.body.settlement.receiptCount, 1)
+  assert.equal(memberSummary.body.byProject.length, 1)
+  assert.equal(memberSummary.body.byProject[0].totalAmount, 16000)
+  assert.equal(memberSummary.body.participations.length, 1)
+  assert.equal(memberSummary.body.participations[0].totalAmount, 16000)
+  const memberExport = readXlsx(
+    Buffer.from(
+      await (
+        await get(baseUrl, '/exports/receipts.xlsx?month=2026-12&scope=all&member=A-2002')
+      ).response.arrayBuffer(),
+    ),
+  )
+  assert.equal(rows(memberExport, '영수증').length, 2)
+  assert.equal(rows(memberExport, '상세').length, 2)
+  assert.equal(rows(memberExport, '상세')[1][0], id)
+  const memberBoth = await getJson(baseUrl, '/receipts?month=2026-12&employeeNo=1001&member=A-2002')
+  assert.equal(memberBoth.body.count, 1)
+  assert.equal(memberBoth.body.items[0].id, id)
 
   // Scoped admin export includes project name/status/participant columns and counts the payer once.
   const adminBook = readXlsx(
