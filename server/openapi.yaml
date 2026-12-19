@@ -130,7 +130,16 @@ paths:
       tags: [receipts]
       operationId: createReceipt
       summary: '영수증 등록(JSON 또는 multipart)'
-      description: 'JSON은 이미지 없이 메타데이터만 저장하고, multipart/form-data는 metadata 문자열 필드(JSON)와 선택 image 파일을 받는다. 이미지는 실제 내용이 PNG·JPEG·WebP인 1바이트 이상 5MiB 이하 파일만 허용한다. employeeNo의 사원명·부서는 합성 조직 조회 결과로 채우고, totalCompanions는 서버가 계산하며, expenseAmount는 total-vat로 계산한다. 같은 승인번호·금액의 영수증도 임의 병합하지 않는다.'
+      description: 'JSON은 이미지 없이 메타데이터만 저장하고, multipart/form-data는 metadata 문자열 필드(JSON)와 선택 image 파일을 받는다. 이미지는 실제 내용이 PNG·JPEG·WebP인 1바이트 이상 5MiB 이하 파일만 허용한다. employeeNo의 사원명·부서는 합성 조직 조회 결과로 채우고, totalCompanions는 서버가 계산하며, expenseAmount는 total-vat로 계산한다. 같은 승인번호·금액의 영수증도 임의 병합하지 않는다. 선택 헤더 Idempotency-Key가 있으면 처음 보는 키는 201로 등록하고, 같은 키·같은 내용(파싱한 메타데이터의 canonical JSON과 이미지 원본 바이트, multipart boundary·part 순서·filename 제외)의 재전송은 200으로 최초와 같은 receipt.id·저장값·이미지 파일을 반환하며 DB·파일·집계에 한 건만 남긴다. 같은 키에 다른 내용은 409 IDEMPOTENCY_KEY_CONFLICT, 같은 키·같은 내용이지만 최초 영수증이 DELETE된 뒤의 재전송은 410 IDEMPOTENCY_KEY_GONE이며 재생성·복원하지 않는다. 다른 키이거나 헤더가 없는 같은 내용은 기존처럼 별도 영수증을 만든다. 검증 실패한 요청은 멱등 기록을 남기지 않는다.'
+      parameters:
+        - name: Idempotency-Key
+          in: header
+          required: false
+          schema:
+            type: string
+            minLength: 1
+            maxLength: 200
+          description: '선택 헤더. 같은 등록 시도의 재전송을 식별하는 키(화면에서 시도당 UUID 생성). 앞뒤 공백을 제거한 뒤 1~200자여야 하며 위반하면 422 INVALID_IDEMPOTENCY_KEY다. 헤더가 없으면 매 요청을 새 영수증으로 등록한다.'
       requestBody:
         required: true
         content:
@@ -151,14 +160,32 @@ paths:
                   format: binary
                   description: '선택 이미지 파일(PNG·JPEG·WebP, 1바이트 이상 5MiB 이하, 실제 파일 내용과 Content-Type 일치 필요)'
       responses:
+        '200':
+          description: '같은 Idempotency-Key와 같은 내용의 재전송. 최초 등록과 같은 receipt.id·저장값·이미지 파일을 가진 {receipt}를 반환하며 DB·파일·집계는 한 건만 유지한다. 최초 등록 뒤 PATCH되었다면 현재 저장된 receipt를 반환한다.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ReceiptResponse'
         '201':
-          description: '영수증 등록 성공. 서버가 계산한 id·employeeName·department·expenseAmount·totalCompanions·image를 포함한다.'
+          description: '영수증 등록 성공(최초 등록 또는 Idempotency-Key 없는 등록). 서버가 계산한 id·employeeName·department·expenseAmount·totalCompanions·image를 포함한다.'
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/ReceiptResponse'
         '400':
           $ref: '#/components/responses/BadRequest'
+        '409':
+          description: '같은 Idempotency-Key로 다른 내용의 영수증을 등록하려 할 때(IDEMPOTENCY_KEY_CONFLICT). 기존 영수증과 멱등 기록을 바꾸지 않는다.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+        '410':
+          description: '같은 Idempotency-Key·같은 내용이지만 그 키로 등록한 영수증이 이미 삭제됨(IDEMPOTENCY_KEY_GONE). 삭제된 영수증을 재생성하거나 복원하지 않는다.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
         '413':
           $ref: '#/components/responses/PayloadTooLarge'
         '415':
@@ -591,7 +618,7 @@ components:
           schema:
             $ref: '#/components/schemas/ErrorEnvelope'
     UnprocessableEntity:
-      description: '422 입력 검증 실패(날짜·금액·키·사원·계정·프로젝트·이미지·XLSX·ERP 원장 등)'
+      description: '422 입력 검증 실패(날짜·금액·승인번호·Idempotency-Key·사원·계정·프로젝트·이미지·XLSX·ERP 원장 등)'
       content:
         application/json:
           schema:
