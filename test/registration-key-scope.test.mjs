@@ -162,10 +162,12 @@ test('공유 등록 키는 사원별로 격리되고 재전송·충돌·재시�
 
   // 6) 새 공유 키로 A와 B가 동시에 등록해도 둘 다 201이고 서로 다른 id를 받는다.
   const concurrentKey = sharedKey()
-  const [createdA, createdB] = await Promise.all([
-    receiptOf(await a2('/receipts', postJson(employeeA, concurrentKey), 201), 201),
-    receiptOf(await b2('/receipts', postJson(employeeB, concurrentKey), 201), 201),
+  // 두 요청을 먼저 동시에 시작해 두 Response를 받은 뒤 각각 검사한다.
+  const [concurrentA, concurrentB] = await Promise.all([
+    a2('/receipts', postJson(employeeA, concurrentKey), 201),
+    b2('/receipts', postJson(employeeB, concurrentKey), 201),
   ])
+  const [createdA, createdB] = await Promise.all([receiptOf(concurrentA, 201), receiptOf(concurrentB, 201)])
   assert.equal(createdA.employeeNo, '1001')
   assert.equal(createdB.employeeNo, 'A-2002')
   assert.notEqual(createdA.id, createdB.id)
