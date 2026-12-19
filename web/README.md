@@ -1,8 +1,8 @@
-# 개발2 첫 대조 시험
+# 후딱 웹
 
-React, TypeScript, Vite를 사용한다. Node 24와 pnpm 환경에서 이 폴더의 `pnpm install --frozen-lockfile`, `pnpm test`, `pnpm build`, `pnpm dev`로 각각 설치, 검증, 빌드, 로컬 실행을 할 수 있다.
+React, TypeScript, Vite를 사용한다. Node 24와 pnpm 환경에서 이 폴더의 `pnpm install --frozen-lockfile`, `pnpm test`, `pnpm build`로 설치, 검증, 빌드한다. 저장소 루트에서 `node --disable-warning=ExperimentalWarning integration/start.ts`로 인증·저장소·OCR이 연결된 통합 앱을 시작한다. [전체 실행 안내](../README.md)를 참고한다.
 
-`src/app/main.tsx`는 합성 사례를 선택해 대조 결과를 보는 개발용 화면이다. 이미지 분석, 실제 API, 엑셀, 승인 저장을 연결하기 전에 대조 동작을 검증한다.
+`src/app/main.tsx`에서 역할 선택과 로그인 상태를 관리한다. `EmployeeApp.tsx`는 사원 화면, `AdminApp.tsx`와 `Inbox.tsx`는 관리자 전표 대조·집계와 제출함이다. `src/core/ledger.ts`가 실제 전표의 비용과 부가세 행을 묶어 거래별 근거와 판정을 반환한다.
 
 ## 개발1과 맞출 데이터
 

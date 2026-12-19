@@ -265,6 +265,18 @@ export class SqliteStore {
     return row ? this.mapReceipt(row) : null
   }
 
+  listReceiptWorkflow(id: string): ReceiptWorkflow[] {
+    const rows = this.db
+      .prepare('SELECT state, reason, version, event_at FROM receipt_workflow WHERE receipt_id = ? ORDER BY version ASC')
+      .all(id) as DbRow[]
+    return rows.map((row) => ({
+      state: row.state as ReceiptWorkflow['state'],
+      reason: row.reason === null ? null : String(row.reason),
+      version: Number(row.version),
+      updatedAt: String(row.event_at),
+    }))
+  }
+
   getReceiptImage(id: string): StoredImage | null {
     const row = this.db
       .prepare(
