@@ -1,0 +1,227 @@
+import { won, type Evidence } from './review.ts'
+
+export type Line = {
+  sourceRow: number
+  kind: 'expense'|'vat'|'payable'|'other'
+  voucherNo: string|null
+  lineNo: string|null
+  debit: number|null
+  managementAmount2: number|null
+  vendorName: string|null
+  businessNoNormalized: string|null
+  paymentDate: string|null
+}
+export type Scan = Evidence & {
+  merchantName: string|null
+  city?: string|null
+  voucherNo?: string|null
+  location: string
+  preview?: string
+  fingerprint?: string
+  warning?: string
+  corrected?: boolean
+  source?: string
+  employee?: Evidence & {merchantName:string}
+}
+export type Transaction = Evidence & {
+  id: string
+  voucherNo: string
+  merchantName: string|null
+  expense: number|null
+  cost: Line|null
+  costs: Line[]
+  tax: Line|null
+  uncertain: boolean
+}
+export type Status = '일치'|'불일치'|'확인 필요'
+export const compareLabels = {
+  paidOn:'결제일',merchantName:'거래처',total:'결제금액',taxableSupply:'과세 공급가액',vat:'부가세'
+}
+export type Key = keyof typeof compareLabels
+const keys = Object.keys(compareLabels) as Key[]
+const normalized = (s?: string|null) => s?.normalize('NFKC').toLowerCase()
+  .replace(/\(주\)|주식회사|유한회사|㈜/g,'').replace(/[^\p{L}\p{N}]/gu,'') ?? ''
+const biz = (s?: string|null) => {
+  const digits = (s??'').replace(/[\s-]/g,'')
+  return /^\d{10}$/.test(digits) ? digits : ''
+}
+function names(a?:string|null,b?:string|null) {
+  const x = normalized(a), y = normalized(b)
+  if (!x || !y) return 0
+  if (x===y) return 2
+  if (Math.min(x.length,y.length)>=3 && (x.includes(y)||y.includes(x))) return 1
+  return 0
+}
+function vendorMatches(a:Line,b:Line) {
+  if(a.businessNoNormalized && b.businessNoNormalized) return a.businessNoNormalized===b.businessNoNormalized
+  return names(a.vendorName,b.vendorName)===2
+}
+
+function transaction(cost:Line|null, tax:Line|null, uncertain=false, costs=cost?[cost]:[]):Transaction {
+  const line = (tax || cost)!
+  const expense = costs.length && costs.every(c=>won(c.debit)!==null)
+    ? won(costs.reduce((n,c)=>n+c.debit!,0)) : null
+  const vat = won(tax?.debit)
+  const sum = expense===null ? null : won(expense+(vat??0))
+  return {
+    id: [line.voucherNo,costs.map(c=>c.sourceRow).join('+')||'-',tax?.sourceRow??'-'].join('/'),
+    voucherNo:line.voucherNo!, merchantName:line.vendorName || cost?.vendorName || null,
+    businessNo:line.businessNoNormalized||cost?.businessNoNormalized||null,
+    approvalNo:null, exempt:null, paidOn:tax?.paymentDate??null, total:sum,
+    vat, expense, taxableSupply:won(tax?.managementAmount2), cost, costs, tax,
+    uncertain:uncertain || !cost || expense===null || !!tax && vat===null
+  }
+}
+
+// 행의 위치는 보조 근거다. 전표 전체의 합계나 비용행의 세목을 공급가액으로 사용하지 않는다.
+export function transactions(rows:Line[], scans:Scan[]=[]):Transaction[] {
+  const groups = new Map<string,Line[]>()
+  for(const r of rows) if(r.voucherNo && (r.kind==='expense'||r.kind==='vat')) {
+    const group=groups.get(r.voucherNo)??[]
+    group.push(r)
+    groups.set(r.voucherNo,group)
+  }
+  const result:Transaction[]=[]
+  for(const lines of groups.values()) {
+    const expenses=lines.filter(r=>r.kind==='expense')
+    const taxes=lines.filter(r=>r.kind==='vat')
+    const options=taxes.map(tax=>{
+      const choices=expenses.filter(cost=>vendorMatches(cost,tax)).map(cost=>{
+        const supply=won(tax.managementAmount2), debit=won(cost.debit)
+        const amount=supply!==null && debit!==null && supply===debit
+        const adjacent=tax.sourceRow===cost.sourceRow+1
+        const score=(amount?6:0)+(adjacent?4:0)+(names(cost.vendorName,tax.vendorName)===2?2:0)
+        return {cost,score,amount,adjacent}
+      }).sort((a,b)=>b.score-a.score)
+      return {tax,choices,margin:(choices[0]?.score??0)-(choices[1]?.score??0)}
+    })
+    const used=new Set<Line>()
+    const unresolved=new Set<Line>()
+    for(const {tax,choices} of options.sort((a,b)=>b.margin-a.margin)) {
+      const free=choices.filter(c=>!used.has(c.cost))
+      const first=free[0]
+      if(free.length>1 && taxes.filter(t=>vendorMatches(tax,t)).length===1) {
+        const costs=free.map(c=>c.cost).sort((a,b)=>a.sourceRow-b.sourceRow)
+        const related=scans.filter(s=>s.voucherNo===tax.voucherNo && (
+          biz(s.businessNo)&&biz(tax.businessNoNormalized)
+            ? biz(s.businessNo)===biz(tax.businessNoNormalized)
+            : names(s.merchantName,tax.vendorName)===2
+        ))
+        const source=related.length===1 ? related[0] : undefined
+        const matched=source && (!source.warning||source.corrected) && source.paidOn && source.paidOn===tax.paymentDate &&
+          won(source.vat)!==null && source.vat===tax.debit && won(source.total)!==null
+          ? uniqueCosts(costs,source.total!-source.vat!) : null
+        if(matched) {
+          for(const cost of matched) used.add(cost)
+          result.push(transaction(matched[0],tax,false,matched))
+          continue
+        }
+        for(const cost of costs) unresolved.add(cost)
+      }
+      if(!first||first.score===free[1]?.score || (free.length>1&&!first.amount&&!first.adjacent)) {
+        result.push(transaction(null,tax,true))
+        continue
+      }
+      used.add(first.cost)
+      // 같은 사업자의 반복 결제에서 위치만으로 결정된 짝은 사용자가 확인한다.
+      const repeated=choices.length>1 && (!first.amount || unresolved.has(first.cost) ||
+        choices.some(c=>c!==first && c.amount && c.cost.debit===first.cost.debit))
+      result.push(transaction(first.cost,tax,repeated || first!==choices[0]))
+    }
+    for(const cost of expenses) if(!used.has(cost)) result.push(transaction(cost,null,unresolved.has(cost)))
+  }
+  return result.sort((a,b)=>(a.cost??a.tax)!.sourceRow-(b.cost??b.tax)!.sourceRow)
+}
+// 합계만 맞는 복수 조합과 과도한 탐색은 사람이 확인한다. 잔액을 인식값으로 쓰지 않는다.
+function uniqueCosts(costs:Line[], target:number):Line[]|null {
+  if(costs.length>14 || target<0 || costs.some(c=>won(c.debit)===null)) return null
+  const hits:Line[][]=[]
+  const visit=(i:number, remaining:number, selected:Line[])=>{
+    if(remaining<0 || hits.length>1) return
+    if(i===costs.length) {
+      if(!remaining && selected.length) hits.push(selected)
+      return
+    }
+    visit(i+1,remaining,selected)
+    visit(i+1,remaining-costs[i].debit!,[...selected,costs[i]])
+  }
+  visit(0,target,[])
+  return hits.length===1 ? hits[0] : null
+}
+export function fieldsFor(scan:Scan|null,row:Transaction|null) {
+  return keys.map(key=>{
+    const left=scan?.[key]??null
+    const right=row?.[key]??null
+    const delta=typeof left==='number' && typeof right==='number' ? right-left : null
+    const equal=left===null||right===null||left===''||right==='' ? null
+      : key==='merchantName'? names(scan?.merchantName,row?.merchantName)===2 : left===right
+    const line=key==='total' ? [...(row?.costs??[]).map(c=>c.lineNo),row?.tax?.lineNo].filter(Boolean).join(' + ')
+      : row?.tax?.lineNo || row?.cost?.lineNo
+    return {key,left,right,delta,equal,line}
+  })
+}
+
+function candidate(s:Scan,r:Transaction) {
+  const business=biz(s.businessNo)
+  const firm=!!business && business===biz(r.businessNo)
+  const merchant=names(s.merchantName,r.merchantName)
+  const date=!!s.paidOn && s.paidOn===r.paidOn
+  const total=won(s.total)!==null && s.total===r.total
+  const vat=won(s.vat)!==null && s.vat===r.vat
+  const supply=won(s.taxableSupply)!==null && s.taxableSupply===r.taxableSupply
+  const signs=[firm?'사업자번호':'',merchant===2?'거래처':merchant?'유사 상호':'',date?'결제일':'',total?'총액':'',vat?'부가세':'',supply?'과세 공급가액':''].filter(Boolean)
+  const evidence=Number(firm||merchant===2)+Number(date)+Number(total)
+  const strong=(!!s.voucherNo && evidence>=2 || evidence===3) && (firm||merchant===2||!!s.voucherNo&&date&&total&&vat)
+  const score=Number(firm)*7+merchant*2+Number(date)*5+Number(total)*5+Number(vat)*2+Number(supply)
+  return {row:r,score,signs,strong,firm,merchant}
+}
+
+export function reconcile(scans:Scan[], ledger:Line[], coverage=true) {
+  const tx=transactions(ledger,scans)
+  const vouchers=new Set(scans.map(s=>s.voucherNo).filter(Boolean))
+  const considered=new Set<string>()
+  const seen=new Map<string,number>()
+  const claimed=new Map<string,number>()
+  const picks=scans.map(s=>{
+    if(s.fingerprint) seen.set(s.fingerprint,(seen.get(s.fingerprint)??0)+1)
+    const ranked=tx.filter(r=>!s.voucherNo || r.voucherNo===s.voucherNo)
+      .map(r=>candidate(s,r)).filter(c=>c.score>=4).sort((a,b)=>b.score-a.score)
+    const top=ranked[0]
+    const plausible=ranked.filter(c=>c.strong && top.score-c.score<3)
+    for(const c of plausible) considered.add(c.row.id)
+    const pick=top?.strong && plausible.length===1 ? top : null
+    if(pick) claimed.set(pick.row.id,(claimed.get(pick.row.id)??0)+1)
+    return {s,pick,candidates:ranked.slice(0,4),ambiguous:plausible.length>1}
+  })
+  function assess(s:Scan|null, row:Transaction|null, candidates:ReturnType<typeof candidate>[], ambiguous=false) {
+    const fields=fieldsFor(s,row)
+    const changes=fields.filter(f=>f.equal===false)
+    const reasons:string[]=[]
+    const missing=fields.filter(f=>f.equal===null)
+    const conflict=s&&row&&biz(s.businessNo)&&biz(row.businessNo)&&biz(s.businessNo)!==biz(row.businessNo)
+    const duplicate=!!(s?.fingerprint && (seen.get(s.fingerprint)??0)>1 || row && (claimed.get(row.id)??0)>1)
+    if(!s) reasons.push(row?.uncertain ? '분할 비용 또는 미연결 전표행입니다. 거래 구성을 확인하세요.' : '영수증 누락 의심 · 대응하는 원본을 찾지 못했습니다.')
+    else {
+      if(s.warning&&!s.corrected) reasons.push(s.warning)
+      if(duplicate) reasons.push('중복 의심 · 같은 이미지나 한 거래에 원본이 여러 개 연결됩니다.')
+      if(ambiguous) reasons.push('후보가 여러 건입니다. 전표행과 분할 결제 여부를 확인하세요.')
+      else if(!row) reasons.push(!tx.length?'ERP 원장을 올려 주세요.':!s.paidOn&&s.total==null?'판독 불가 · 날짜와 금액을 확인하세요.':candidates.length?'거래를 특정하기 어렵습니다. 후보를 확인하세요.':'전표 누락 의심 · 해당 거래를 찾지 못했습니다.')
+      if(conflict) reasons.push('사업자번호가 달라 같은 거래인지 확인해야 합니다.')
+      if(s.vat!==null && s.total!==null && s.vat>s.total || s.total!==null && s.vat!==null && s.taxableSupply!==null && s.exempt!==null && s.total!==s.vat+s.taxableSupply+s.exempt) reasons.push('영수증 세부 금액과 총액을 원본에서 확인하세요.')
+      if(row?.uncertain) reasons.push('비용과 부가세 행의 연결 근거가 부족합니다.')
+      if(row && !row.tax) reasons.push('부가세 행이 없습니다. 비용만 있는 거래인지 확인하세요.')
+    }
+    const uncertain=!!reasons.length
+    const status:Status=uncertain?'확인 필요':changes.length?'불일치':missing.length?'확인 필요':'일치'
+    if(s && row && missing.length) reasons.push(missing.map(f=>compareLabels[f.key]).join(', ')+' 값을 확인하세요.')
+    if(status==='불일치') reasons.push(changes.map(f=>compareLabels[f.key]).join(', ')+' 값이 다릅니다.')
+    if(status==='일치') reasons.push('결제일, 거래처와 세 가지 금액이 일치합니다.')
+    return {scan:s,row,status,reasons,fields,candidates,duplicate,ambiguous,
+      recommendations:status==='불일치'?changes:[]}
+  }
+  const out=picks.map(({s,pick,candidates,ambiguous})=>assess(s,pick?.row??null,candidates,ambiguous))
+  // 영수증 파일이 지정한 전표 안에서만 반대 방향 누락을 찾는다.
+  if(coverage) for(const row of tx) if(vouchers.has(row.voucherNo) && !considered.has(row.id)) out.push(assess(null,row,[]))
+  return out
+}
+export type Finding = ReturnType<typeof reconcile>[number]
