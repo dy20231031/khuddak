@@ -4,10 +4,10 @@ import {
   ENSWER_DISABLED_MESSAGE,
   ENSWER_INPUT_PLACEHOLDER,
   ENSWER_LOADING_MESSAGE,
-  ensverErrorMessage,
-  ensverInitialSuggestions,
-  ensverKindLabel,
-  ensverShouldSend,
+  enswerErrorMessage,
+  enswerInitialSuggestions,
+  enswerKindLabel,
+  enswerShouldSend,
   normalizeEnswerReply,
   type EnswerUiCard as EnswerUiCardShape,
   type EnswerUiCardTone as EnswerUiCardToneShape,
@@ -30,10 +30,10 @@ export {
   ENSWER_ERROR_MESSAGE,
   ENSWER_INPUT_PLACEHOLDER,
   ENSWER_LOADING_MESSAGE,
-  ensverErrorMessage,
-  ensverInitialSuggestions,
-  ensverKindLabel,
-  ensverShouldSend,
+  enswerErrorMessage,
+  enswerInitialSuggestions,
+  enswerKindLabel,
+  enswerShouldSend,
   normalizeEnswerReply,
 } from './helpers.ts'
 
@@ -63,7 +63,7 @@ function AssistantMessage({
     <div className={`enswer-msg enswer-msg-assistant enswer-kind-${reply.kind}`}>
       <div className="enswer-msg-head">
         <span className="enswer-role">ENSWER</span>
-        {reply.kind !== 'answer' ? <span className="enswer-badge">{ensverKindLabel(reply.kind)}</span> : null}
+        {reply.kind !== 'answer' ? <span className="enswer-badge">{enswerKindLabel(reply.kind)}</span> : null}
       </div>
       <p className="enswer-bubble">{reply.answer}</p>
       {reply.cards && reply.cards.length > 0 ? (
@@ -148,15 +148,28 @@ export function EnswerChat(props: EnswerChatProps): ReactElement {
 
   useEffect(() => {
     const node = listRef.current
-    if (node) node.scrollTop = node.scrollHeight
+    if (!node || !node.lastElementChild) return
+    const last = node.lastElementChild
+    // Keep the first line in view even when the table is taller than the window.
+    const position = () => {
+      if (!node.clientHeight) return
+      const top = last.getBoundingClientRect().top - node.getBoundingClientRect().top
+      node.scrollTop += top - 10
+    }
+    if (node.clientHeight) { position(); return }
+    const observer = new ResizeObserver(() => {
+      if (node.clientHeight) { position(); observer.disconnect() }
+    })
+    observer.observe(node)
+    return () => observer.disconnect()
   }, [messages, pending])
 
-  const initialSuggestions = useMemo(() => ensverInitialSuggestions(role, suggestions), [role, suggestions])
+  const initialSuggestions = useMemo(() => enswerInitialSuggestions(role, suggestions), [role, suggestions])
 
   const ask = useCallback(
     async (raw: string) => {
       const text = typeof raw === 'string' ? raw.trim() : ''
-      if (!ensverShouldSend(text, isDisabled || pendingRef.current, pendingRef.current)) return
+      if (!enswerShouldSend(text, isDisabled || pendingRef.current, pendingRef.current)) return
       const generation = generationRef.current
       const userId = nextIdRef.current++
       pendingRef.current = true
@@ -169,7 +182,7 @@ export function EnswerChat(props: EnswerChatProps): ReactElement {
         setMessages((previous) => [...previous, { id: nextIdRef.current++, from: 'assistant', reply }])
       } catch (error) {
         if (generation !== generationRef.current) return
-        const reply: EnswerUiReply = { kind: 'error', answer: ensverErrorMessage(error) }
+        const reply: EnswerUiReply = { kind: 'error', answer: enswerErrorMessage(error) }
         setMessages((previous) => [...previous, { id: nextIdRef.current++, from: 'assistant', reply }])
       } finally {
         if (generation === generationRef.current) {
@@ -199,7 +212,8 @@ export function EnswerChat(props: EnswerChatProps): ReactElement {
       <div className="enswer-messages" ref={listRef} aria-live="polite" aria-busy={pending}>
         {messages.length === 0 ? (
           <div className="enswer-empty">
-            <p className="enswer-empty-title">무엇이 궁금하세요? 아래 질문을 누르면 바로 물어봐요.</p>
+            <p className="enswer-empty-title">{role==='employee'?'내 영수증에서 무엇을 찾을까요?':'어떤 지출을 확인할까요?'}</p>
+            <p className="enswer-intro">{role==='employee'?'내가 등록한 영수증만 조회합니다.':'전체 사원의 내역과 현재 전표 대조 결과를 조회합니다.'}</p>
             <div className="enswer-suggestions" role="group" aria-label="추천 질문">
               {initialSuggestions.map((text, index) => (
                 <button
@@ -210,12 +224,15 @@ export function EnswerChat(props: EnswerChatProps): ReactElement {
                   onClick={() => void ask(text)}
                 >
                   {text}
+                  <svg aria-hidden="true" width="18" height="18" viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeLinecap="round" strokeLinejoin="round" strokeWidth="1.7">
+                    <path d="M4 10h12m-5-5 5 5-5 5"/>
+                  </svg>
                 </button>
               ))}
             </div>
           </div>
         ) : null}
-        {messages.map((message) =>
+        {messages.map((message,index) =>
           message.from === 'user' ? (
             <div key={message.id} className="enswer-msg enswer-msg-user">
               <span className="enswer-role">나</span>
@@ -224,7 +241,7 @@ export function EnswerChat(props: EnswerChatProps): ReactElement {
           ) : (
             <AssistantMessage
               key={message.id}
-              reply={message.reply}
+              reply={index===messages.length-1?message.reply:{...message.reply,suggestions:[]}}
               disabled={isDisabled || pending}
               onSuggestion={(text) => void ask(text)}
             />

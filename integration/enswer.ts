@@ -89,7 +89,7 @@ export function enswerEndpoint(enabled:boolean,lookup:LookupCatalog,scope:(req:I
       if(result.context&&result.kind!=='error')thread.context=result.context
       const {kind,intent,answer,suggestions,cards,tables}=result
       return reply(res,{kind,intent,answer,suggestions,cards,tables,
-        ...(user.role==='admin'&&erp&&result.facts?.erp?{facts:{erp}}:{})})
+        ...(user.role==='admin'&&erp&&result.facts&&typeof result.facts==='object'&&'erp' in result.facts?{facts:{erp}}:{})})
     }catch(e){
       if(e instanceof ValidationError)throw e
       throw new ValidationError(503,'ENSWER_UNAVAILABLE','엔서에 연결하지 못했습니다. 다른 업무는 계속할 수 있습니다.')

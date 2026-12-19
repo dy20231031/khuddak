@@ -66,25 +66,25 @@ function cleanStringList(value: unknown, limit: number): string[] | undefined {
 }
 
 /** Initial suggestion buttons: the prop wins when it has usable strings, otherwise the role defaults. */
-export function ensverInitialSuggestions(role: EnswerUiRole, suggestions?: readonly string[]): string[] {
+export function enswerInitialSuggestions(role: EnswerUiRole, suggestions?: readonly string[]): string[] {
   const fromProps = cleanStringList(suggestions, 8)
   if (fromProps && fromProps.length > 0) return fromProps
   return [...ENSWER_DEFAULT_SUGGESTIONS[role === 'admin' ? 'admin' : 'employee']]
 }
 
 /** Safe, generic error text. The raw exception is intentionally ignored so no key/path/stack leaks. */
-export function ensverErrorMessage(_error?: unknown, fallback: string = ENSWER_ERROR_MESSAGE): string {
+export function enswerErrorMessage(_error?: unknown, fallback: string = ENSWER_ERROR_MESSAGE): string {
   return cleanText(fallback) ?? ENSWER_ERROR_MESSAGE
 }
 
-export function ensverKindLabel(kind: EnswerUiKind): string {
+export function enswerKindLabel(kind: EnswerUiKind): string {
   if (kind === 'clarify') return '되묻기'
   if (kind === 'empty') return '자료 없음'
   if (kind === 'error') return '오류'
   return '답변'
 }
 
-export function ensverShouldSend(text: string, disabled: boolean, pending: boolean): boolean {
+export function enswerShouldSend(text: string, disabled: boolean, pending: boolean): boolean {
   return typeof text === 'string' && text.trim().length > 0 && !disabled && !pending
 }
 

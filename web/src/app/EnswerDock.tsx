@@ -1,25 +1,16 @@
-/// <reference types="vite/client" />
-import {Component,lazy,Suspense,useEffect,useRef,useState,type ReactNode,type ComponentType} from 'react'
+import {Component,lazy,Suspense,useEffect,useRef,useState,type ReactNode} from 'react'
+import type {EnswerUiReply} from '../enswer'
 import {api,post,type User} from './api'
 import {EnswerLauncher,EnswerToolbar} from './EnswerActions'
 import './enswer-dock.css'
 
-type InternalChat={role:User['role'];sendQuestion:(question:string)=>Promise<ChatReply>}
-const components=import.meta.glob<{EnswerChat:ComponentType<InternalChat>}>('../enswer/index.tsx')
-const Chat=lazy(async()=>{
-  const load=components['../enswer/index.tsx']
-  if(!load)throw new Error('엔서 화면 모듈이 없습니다.')
-  return {default:(await load()).EnswerChat}
-})
+const Chat=lazy(()=>import('../enswer'))
 export type ErpCounts={
   total:number;matched:number;mismatch:number;needsReview:number
   confirmed:number;unreviewed:number
 }
 export type Comparison={counts:ErpCounts;source:string}
-type ChatReply={
-  kind:'answer'|'clarify'|'empty'|'error';answer:string;suggestions?:string[]
-  intent?:string;facts?:{erp?:ErpCounts}
-}
+type ChatReply=EnswerUiReply&{intent?:string;facts?:{erp?:ErpCounts}}
 type Props={role:User['role'];comparison?:Comparison}
 
 class AssistantBoundary extends Component<{children:ReactNode},{failed:boolean}>{

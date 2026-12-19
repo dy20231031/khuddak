@@ -89,6 +89,7 @@ export function EmployeeApp({user,settings}:{user:Employee;settings:Settings}){
   },[refresh])
   function go(to:Stage){
     setStage(to);setError('');inform('');setRemove(false)
+    document.querySelector('.workspace')?.scrollTo({top:0})
     window.scrollTo({top:0})
   }
   function reset(r?:Receipt){
