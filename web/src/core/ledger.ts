@@ -69,7 +69,7 @@ function transaction(cost:Line|null, tax:Line|null, uncertain=false, costs=cost?
   const expense = costs.length && costs.every(c=>won(c.debit)!==null)
     ? won(costs.reduce((n,c)=>n+c.debit!,0)) : null
   const vat = won(tax?.debit)
-  const sum = expense===null ? null : won(expense+(vat??0))
+  const sum = expense===null||vat===null ? null : won(expense+vat)
   return {
     id: [line.voucherNo,costs.map(c=>c.sourceRow).join('+')||'-',tax?.sourceRow??'-'].join('/'),
     voucherNo:line.voucherNo!, merchantName:line.vendorName || cost?.vendorName || null,
@@ -235,6 +235,7 @@ function amountEvidence(s:Scan,row:Transaction|null,fields:ReturnType<typeof fie
 function candidate(s:Scan,r:Transaction) {
   const business=biz(s.businessNo)
   const firm=!!business && business===biz(r.businessNo)
+  const conflict=!!business&&!!biz(r.businessNo)&&!firm
   const merchant=names(s.merchantName,r.merchantName)
   const date=!!s.paidOn && s.paidOn===r.paidOn
   const total=won(s.total)!==null && s.total===r.total
@@ -242,25 +243,42 @@ function candidate(s:Scan,r:Transaction) {
   const supply=won(s.taxableSupply)!==null && s.taxableSupply===r.taxableSupply
   const signs=[firm?'사업자번호':'',merchant===2?'거래처':merchant?'유사 상호':'',date?'결제일':'',total?'총액':'',vat?'부가세':'',supply?'과세 공급가액':''].filter(Boolean)
   const evidence=Number(firm||merchant===2)+Number(date)+Number(total)
-  const strong=(!!s.voucherNo && evidence>=2 || evidence===3) && (firm||merchant===2||!!s.voucherNo&&date&&total&&vat)
+  const strong=!conflict&&(!!s.voucherNo && evidence>=2 || evidence===3) && (firm||merchant===2||!!s.voucherNo&&date&&total&&vat)
+  // The VAT line is unreadable. Two original number regions can locate a candidate
+  // for a reviewer but cannot supply the missing VAT or make the comparison pass.
+  const provisional=!strong&&!conflict&&!r.uncertain&&!!s.voucherNo&&date&&total&&supply&&
+    s.vat==null&&s.total!>0&&s.taxableSupply!>0&&s.taxableSupply!<=s.total!&&
+    !!s.location?.trim()&&!!s.snippets?.total&&!!s.snippets.taxableSupply&&!s.warning&&
+    (!s.original||s.original.total===s.total&&s.original.taxableSupply===s.taxableSupply)
   const score=Number(firm)*7+merchant*2+Number(date)*5+Number(total)*5+Number(vat)*2+Number(supply)
-  return {row:r,score,signs,strong,firm,merchant}
+  return {row:r,score,signs,strong,firm,merchant,conflict,provisional,date,total}
 }
 
-// A receipt can span several authorizations. Two partial payments with matching identities
-// are evidence for manual review, never a reason to overwrite either payment with the total.
+// Detect two or three authorizations with the same merchant and day. Count combinations
+// without selecting a particular split or using a payment more than once.
 function possibleSplit(s:Scan, ranked:ReturnType<typeof candidate>[]) {
   if (!s.voucherNo || !s.paidOn || won(s.total)===null || won(s.vat)===null) return []
-  const related=ranked.filter(c=>c.row.paidOn===s.paidOn && (c.firm || c.merchant===2) &&
+  const related=ranked.filter(c=>!c.conflict&&c.row.paidOn===s.paidOn && (c.firm || c.merchant===2) &&
     c.row.total!==null && c.row.total>0 && c.row.total<s.total! && c.row.vat!==null)
+  if(related.length<2)return []
+  const pair=(total:number,vat:number)=>total+'/'+vat
+  const keys=related.map(c=>pair(c.row.total!,c.row.vat!))
+  const counts=new Map<string,number>()
+  for(const k of keys)counts.set(k,(counts.get(k)??0)+1)
+  const thirds=new Set<string>()
   const hits=new Set<typeof related[number]>()
   for(let i=0;i<related.length;i++) for(let j=i+1;j<related.length;j++) {
     const a=related[i].row, b=related[j].row
-    if(a.total! + b.total! === s.total && a.vat! + b.vat! === s.vat) {
-      hits.add(related[i]);hits.add(related[j])
+    const left=s.total!-a.total!-b.total!,vat=s.vat!-a.vat!-b.vat!
+    if(left<0||vat<0)continue
+    if(left!==0||vat!==0){
+      const key=pair(left,vat)
+      if((counts.get(key)??0)<=Number(keys[i]===key)+Number(keys[j]===key))continue
+      thirds.add(key)
     }
+    hits.add(related[i]);hits.add(related[j])
   }
-  return [...hits]
+  return related.filter((c,i)=>hits.has(c)||thirds.has(keys[i]))
 }
 
 export function reconcile(scans:Scan[], ledger:Line[], coverage=true) {
@@ -272,20 +290,28 @@ export function reconcile(scans:Scan[], ledger:Line[], coverage=true) {
   const picks=scans.map(s=>{
     if(s.fingerprint) seen.set(s.fingerprint,(seen.get(s.fingerprint)??0)+1)
     const ranked=tx.filter(r=>!s.voucherNo || r.voucherNo===s.voucherNo)
-      .map(r=>candidate(s,r)).filter(c=>c.score>=4||c.row.id===s.selectedId).sort((a,b)=>b.score-a.score)
+      .map(r=>candidate(s,r)).filter(c=>c.score>=4||c.row.id===s.selectedId)
+      .sort((a,b)=>Number(a.conflict)-Number(b.conflict)||b.score-a.score)
     const top=ranked[0]
     const selected=ranked.find(c=>c.row.id===s.selectedId)
     const split=selected?[]:possibleSplit(s,ranked)
     if(split.length) {
       const alternatives=[...new Set([...split,...ranked.filter(c=>c.strong&&c.row.total===s.total)])]
       for(const c of alternatives) considered.add(c.row.id)
-      return {s,pick:null,candidates:alternatives.slice(0,4),ambiguous:true}
+      return {s,pick:null,candidates:alternatives,ambiguous:true}
     }
-    const plausible=selected?[selected]:ranked.filter(c=>c.strong && top.score-c.score<3)
+    const plausible=selected?[selected]:ranked.filter(c=>c.strong && (top.score-c.score<3 ||
+      // VAT and supply are under review. Neither should resolve otherwise identical payments.
+      top.date&&top.total&&c.date&&c.total&&(top.firm&&c.firm||top.merchant===2&&c.merchant===2)))
+    if(!selected&&!ranked.some(c=>c.strong)&&top?.provisional){
+      // Never break a same-day same-total tie with the supply being checked.
+      plausible.push(...ranked.filter(c=>c.date&&c.total))
+    }
     for(const c of plausible) considered.add(c.row.id)
-    const pick=selected??(top?.strong && plausible.length===1 ? top : null)
+    const pick=selected??(plausible.length===1&&plausible[0]===top ? top : null)
     if(pick) claimed.set(pick.row.id,(claimed.get(pick.row.id)??0)+1)
-    return {s,pick,candidates:selected?[selected,...ranked.filter(c=>c!==selected)].slice(0,4):ranked.slice(0,4),ambiguous:plausible.length>1}
+    const display=selected?[selected,...ranked.filter(c=>c!==selected)]:ranked
+    return {s,pick,candidates:[...new Set([...display.slice(0,4),...plausible])],ambiguous:plausible.length>1}
   })
   function assess(s:Scan|null, row:Transaction|null, candidates:ReturnType<typeof candidate>[], ambiguous=false) {
     const fields=fieldsFor(s,row)
@@ -309,6 +335,9 @@ export function reconcile(scans:Scan[], ledger:Line[], coverage=true) {
       if(ambiguous) reasons.push('후보가 여러 건입니다. 전표행과 분할 결제 여부를 확인하세요.')
       else if(!row) reasons.push(!tx.length?'ERP 원장을 올려 주세요.':!s.paidOn&&s.total==null?'판독 불가 · 날짜와 금액을 확인하세요.':candidates.length?'거래를 특정하기 어렵습니다. 후보를 확인하세요.':'전표 누락 의심 · 해당 거래를 찾지 못했습니다.')
       if(conflict) reasons.push('사업자번호가 달라 같은 거래인지 확인해야 합니다.')
+      if(!row&&candidates.some(c=>c.conflict))reasons.push('사업자번호가 다른 후보는 자동으로 연결하지 않습니다.')
+      if(row&&!s.selectedId&&candidates.some(c=>c.row===row&&c.provisional))
+        reasons.push('결제일·총액이 같은 전표 거래 한 건에 과세 공급가액도 일치합니다. 부가세를 원본에서 확인하세요.')
       const amountIssue=amountEvidence(s,row,fields,paymentProof)
       if(amountIssue)reasons.push(amountIssue)
       if(row?.uncertain) reasons.push('비용과 부가세 행의 연결 근거가 부족합니다.')
