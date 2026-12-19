@@ -1,5 +1,7 @@
 import {BuroKeypad} from './BuroKeypad'
 import {BuroHome} from './BuroHome'
+import {Participation} from './Participation'
+import {normalizeEmployeeNo} from '../../../server/src/normalize.ts'
 import {checkSettlement} from '../../../integration/settlement.ts'
 import {OpenRow,Shortcut} from './BuroList'
 import {useEffect,useRef,useState} from 'react'
@@ -49,6 +51,7 @@ export function EmployeeApp({user,settings,logout}:{user:Employee;settings:Setti
     return ()=>media.removeEventListener('change',change)
   },[])
   const [stage,setStage]=useState<Stage>('home')
+  const [participating,switchList]=useState(false)
   const [month,setMonth]=useState(monthNow)
   const [rows,setRows]=useState<Receipt[]>([])
   const [loading,setLoading]=useState(true)
@@ -106,7 +109,11 @@ export function EmployeeApp({user,settings,logout}:{user:Employee;settings:Setti
   const payment=monthlySum(counted,'total'),expense=monthlySum(counted,'expenseAmount')
   const placeholder=loading?'…':loadError?'—':''
   const selectedAccount=accounts.find(a=>a.account===draft.purposeAccount)
-  const available=people.filter(p=>p.employeeNo!==user.employeeNo&&!draft.companions.some(c=>c.type==='internal'&&c.employeeNo===p.employeeNo)&&
+  const sameNo=(a:string,b:string)=>normalizeEmployeeNo(a)===normalizeEmployeeNo(b)
+  const normalizedGuest=(name:string)=>name.normalize('NFKC').trim().replace(/\s+/g,' ').toLowerCase()
+  const outside=draft.companions.flatMap(c=>c.type==='external'?[normalizedGuest(c.name)]:[])
+  const repeatedGuest=!!external.trim()&&outside.includes(normalizedGuest(external))
+  const available=people.filter(p=>!sameNo(p.employeeNo,user.employeeNo)&&!draft.companions.some(c=>c.type==='internal'&&sameNo(c.employeeNo,p.employeeNo))&&
     (p.employeeNo+p.name+p.department).toLowerCase().replace(/[\s-]/g,'').includes(personQuery.toLowerCase().replace(/[\s-]/g,'')))
   const amountCheck=checkSettlement(draft)
   const [paidRows,cachePaid]=useState<Receipt[]>([])
@@ -181,6 +188,7 @@ export function EmployeeApp({user,settings,logout}:{user:Employee;settings:Setti
     }catch(e){setProjects([]);setProjectMessage(reason(e))}finally{setSearching(false)}
   }
   function go(to:Stage){
+    if(to!=='history')switchList(false)
     if(to!=='photo'){selection.current++;prepare(false);photoReturn.current=null;setPhotoAction(null)}
     setStage(to);setError('');inform('');setRemove(false)
     document.querySelector('.workspace')?.scrollTo({top:0})
@@ -330,8 +338,9 @@ export function EmployeeApp({user,settings,logout}:{user:Employee;settings:Setti
     if(validate()){go('amount');setError(validate());return}
     if(Boolean(draft.purposeAccount)!==Boolean(draft.purposeSubAccount)){setError('계정과목과 세목을 함께 선택하세요.');return}
     if(external.trim()){setError('외부 동반자를 추가하거나 입력을 지워 주세요.');return}
-    const inside=draft.companions.flatMap(c=>c.type==='internal'?[c.employeeNo.trim().toUpperCase()]:[])
-    if(new Set([user.employeeNo.trim().toUpperCase(),...inside]).size!==inside.length+1){
+    if(new Set(outside).size!==outside.length){setError('이미 추가한 외부 동반자가 있습니다.');return}
+    const inside=draft.companions.flatMap(c=>c.type==='internal'?[normalizeEmployeeNo(c.employeeNo)]:[])
+    if(new Set([normalizeEmployeeNo(user.employeeNo),...inside]).size!==inside.length+1){
       setError('본인 또는 이미 추가한 사원은 동반자로 등록할 수 없습니다.');return
     }
     if(!approval){setError('영수증과 입력 내용을 확인하고 아래 확인란을 선택하세요.');return}
@@ -348,7 +357,9 @@ export function EmployeeApp({user,settings,logout}:{user:Employee;settings:Setti
       }
       const message=returned?'보완한 영수증을 다시 제출했습니다.':editing?'변경한 내역을 저장했습니다.':'영수증을 등록했습니다.'
       setMonth(draft.paidOn!.slice(0,7));clearFilters();setLoading(true);reload(x=>x+1)
-      reset();go('history');inform(message+(result?.receipt?.duplicateState==='suspect'?' 중복 의심으로 정산에서 제외했습니다. 관리자 확인이 필요합니다.':amountCheck.blocked?' 보완할 항목이 있어 승인 전까지 정산되지 않습니다.':''))
+      reset();go('history');inform(message)
+      if(result?.receipt?.duplicateState==='suspect')setError('중복 의심으로 정산에서 제외했습니다. 관리자 확인이 필요합니다.')
+      else if(amountCheck.blocked)setError('보완할 항목이 있어 승인 전까지 정산되지 않습니다.')
     }catch(e){failedChange(e)}finally{locked.current=false;setWorking(false)}
   }
   async function erase(){
@@ -404,8 +415,8 @@ export function EmployeeApp({user,settings,logout}:{user:Employee;settings:Setti
       <BuroHome key={month} guest={false} user={user} logout={logout} mobile={mobile}
         month={month} rows={rows} pending={pending} loading={loading} select={select} start={start}
         album={()=>picker.current?.click()} manual={()=>{reset();manual()}}
-        history={(state,focus)=>{filterBy(state==='확인할 영수증'?'pending':'all');search('');go('history')
-          if(focus)requestAnimationFrame(()=>document.querySelector<HTMLInputElement>('.list-tools input')?.focus())
+        history={(state,focus)=>{switchList(false);filterBy(state==='확인할 영수증'?'pending':'all');search('');go('history')
+          if(focus)requestAnimationFrame(()=>document.querySelector<HTMLInputElement>('.employee-filters input')?.focus())
         }}/>
     </>}
     {(!mobile||stage==='history')&&<div className="ledger employee-month">
@@ -417,9 +428,14 @@ export function EmployeeApp({user,settings,logout}:{user:Employee;settings:Setti
       {stage==='history'&&<div className="buro"><section className="flex justify-between gap-element-gap overflow-x-auto py-page-margin">
         <Shortcut icon="photo_camera" action={start}>영수증 등록</Shortcut>
         <Shortcut icon="edit_note" action={()=>{reset();manual()}}>직접 입력</Shortcut>
-        <Shortcut icon="notification_important" action={()=>{filterBy('returned');search('')}}>보완 요청</Shortcut>
+        <Shortcut icon="notification_important" action={()=>{switchList(false);filterBy('returned');search('')}}>보완 요청</Shortcut>
         <Shortcut icon="refresh" action={()=>{setError('');reload(i=>i+1)}}>다시 조회</Shortcut>
       </section></div>}
+      <div className="finance-switch" role="group" aria-label="내역 구분">
+        <button aria-pressed={!participating} onClick={()=>switchList(false)}>직접 결제</button>
+        <button aria-pressed={participating} onClick={()=>switchList(true)}>동반 참여</button>
+      </div>
+      {participating?<Participation month={month} refresh={refresh}/>:<>
       <section className="metrics panel" aria-label="월 전체 합계" aria-busy={loading}>
         <div><small>등록 건수</small><strong>{placeholder||rows.length+'건'}</strong></div>
         <div><small>결제 합계</small><strong>{placeholder||won(payment.amount)}</strong>
@@ -458,6 +474,7 @@ export function EmployeeApp({user,settings,logout}:{user:Employee;settings:Setti
         </>}
         {stage==='history'&&<p className="hint">비용구분은 원본 계정표와 전표에서 확인된 경우에만 표시합니다. 빈칸 사유는 매핑상태 시트에서 확인하세요.</p>}
       </section>
+      </>}
     </div>}
     </div>
   </>
@@ -533,7 +550,8 @@ export function EmployeeApp({user,settings,logout}:{user:Employee;settings:Setti
             patch({companions:[...draft.companions,{type:'internal',employeeNo:p.employeeNo,name:p.name}]});findPeople('')
           }}>{p.name} · {p.department}<Icon name="plus"/></button>):<small>추가할 사원이 없습니다.</small>}</div>}
           <div className="inline"><label>외부 동반자<input value={external} maxLength={100} placeholder="이름 입력" onChange={e=>setExternal(e.target.value)}/></label>
-            <button disabled={!external.trim()} className="btn" onClick={()=>{patch({companions:[...draft.companions,{type:'external',name:external.trim()}]});setExternal('')}}>추가</button></div>
+            <button disabled={!external.trim()||repeatedGuest} className="btn" onClick={()=>{patch({companions:[...draft.companions,{type:'external',name:external.trim()}]});setExternal('')}}>추가</button></div>
+          {repeatedGuest&&<Alert>이미 추가한 외부 동반자입니다.</Alert>}
           <div className="actions">{draft.companions.map((c,i)=><button className="btn" key={i} onClick={()=>patch({companions:draft.companions.filter((_,j)=>j!==i)})}>
             {c.type==='internal'?'내부':'외부'} · {c.name}<Icon name="close" size={16}/></button>)}</div>
           {comparison}

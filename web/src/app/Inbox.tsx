@@ -5,22 +5,56 @@ import {Alert,Flag,Icon,Month} from './common'
 import {WorkflowLog} from './WorkflowLog'
 import {OriginalViewer} from './OriginalViewer'
 import {checkSettlement,reviewNotice} from '../../../integration/settlement.ts'
+import {matchesSettlementStatus} from '../../../server/src/settlement-scope.ts'
+import './finance.css'
 
-export function Inbox({month,setMonth}:{month:string;setMonth:(value:string)=>void}){
+export type InboxFilter=Workflow['state']|'all'|'suspect'|'confirmed'|'missingAmount'|'resubmitted'|'first'
+const byText=(s:string)=>s.normalize('NFKC').toLowerCase().replace(/[\s-]+/g,'')
+export function submittedAgain(r:Receipt){
+  return matchesSettlementStatus(r,'submitted')&&(r.workflow?.version??1)>1
+}
+function includesState(r:Receipt,filter:InboxFilter){
+  if(filter==='resubmitted')return submittedAgain(r)
+  if(filter==='first')return matchesSettlementStatus(r,'submitted')&&!submittedAgain(r)
+  return matchesSettlementStatus(r,filter)
+}
+const fresh={project:'',account:'',from:'',to:'',sort:'default',mode:'member'}
+export function Inbox({month,setMonth,target,onChange,initialFilter='all'}:{
+  month:string;setMonth:(value:string)=>void;target?:string;onChange?:()=>void;initialFilter?:InboxFilter
+}){
   const [records,setRecords]=useState<Receipt[]>([])
   const [lookups,list]=useState<{accounts:Account[];projects:Project[]}>({accounts:[],projects:[]})
   const [message,inform]=useState(''),[error,alert]=useState('')
   const [loading,load]=useState(true),[busy,lock]=useState(false)
-  const [filter,setFilter]=useState<Workflow['state']|'all'>('all')
+  const [filter,setFilter]=useState<InboxFilter>(initialFilter)
+  const [criteria,change]=useState(fresh)
+  const {project,account:category,from,to,sort,mode}=criteria
+  const apply=(changes:Partial<typeof fresh>)=>change(prev=>({...prev,...changes}))
   const [query,search]=useState(''),[department,setDepartment]=useState('')
   const [chosen,pick]=useState(''),[note,write]=useState('')
   const [refresh,reload]=useState(0)
   const [version,keep]=useState<number>()
   const generation=useRef(0)
-  const visible=records.filter(r=>(!department||r.department===department)&&
-    (filter==='all'||r.workflow?.state===filter)&&
-    [r.employeeNo,r.employeeName,r.department,r.merchantName,r.approvalNo].join(' ').toLowerCase().includes(query.trim().toLowerCase()))
-  const row=visible.find(r=>r.id===chosen)??visible[0]
+  const visible=records.filter(r=>{
+    if(department&&r.department!==department||!includesState(r,filter))return false
+    if(project&&(r.projectId??'__unassigned__')!==project||category&&r.purposeAccount!==category)return false
+    if(from&&(!r.paidOn||r.paidOn<from)||to&&(!r.paidOn||r.paidOn>to))return false
+    const terms=[r.employeeNo,r.employeeName,r.department,r.merchantName,r.approvalNo,
+      r.projectId,lookups.projects.find(p=>p.id===r.projectId)?.name]
+    const joined=r.companions.flatMap(c=>c.type==='internal'?[c.employeeNo,c.name,c.department]:[c.name])
+    const fields=mode==='payer'?terms:mode==='companion'?joined:terms.concat(joined)
+    return !query.trim()||fields.some(value=>value&&byText(value).includes(byText(query)))
+  })
+  if(sort!=='default')visible.sort((a,b)=>{
+    if(sort==='high'||sort==='low'){
+      if(a.total==null||b.total==null)return Number(a.total==null)-Number(b.total==null)
+      return (a.total-b.total)*(sort==='high'?-1:1)
+    }
+    if(sort==='old'||sort==='new')return (a.paidOn??'').localeCompare(b.paidOn??'')*(sort==='old'?1:-1)
+    return Number(matchesSettlementStatus(b,sort))-Number(matchesSettlementStatus(a,sort))
+  })
+  const count=[query.trim(),department,filter!=='all',project,category,from,to,sort!=='default',mode!=='member'].filter(Boolean).length
+  const row=target?records.find(r=>r.id===target):visible.find(r=>r.id===chosen)??visible[0]
   const state=row?.workflow?.state
   const check=row&&checkSettlement(row)
   const [verified,verify]=useState('')
@@ -37,7 +71,11 @@ export function Inbox({month,setMonth}:{month:string;setMonth:(value:string)=>vo
       if(document.hidden)return
       const key=++generation.current
       try{
-        const result=await api<{items:Receipt[]}>('/receipts?month='+month)
+        const period=new URLSearchParams()
+        if(!from&&!to)period.set('month',month)
+        if(from)period.set('from',from)
+        if(to)period.set('to',to)
+        const result=await api<{items:Receipt[]}>('/receipts?'+period.toString())
         if(active&&key===generation.current)setRecords(result.items)
       }catch(e){if(active)alert(reason(e))}
       finally{if(active)load(false)}
@@ -46,7 +84,7 @@ export function Inbox({month,setMonth}:{month:string;setMonth:(value:string)=>vo
     const timer=setInterval(read,12000)
     window.addEventListener('focus',read)
     return ()=>{active=false;clearInterval(timer);window.removeEventListener('focus',read)}
-  },[month,refresh])
+  },[month,refresh,from,to])
   useEffect(()=>{write('');keep(undefined);verify('')},[row?.id])
   function sync(){
     alert('');inform('');reload(n=>n+1)
@@ -60,6 +98,7 @@ export function Inbox({month,setMonth}:{month:string;setMonth:(value:string)=>vo
       generation.current++
       setRecords(value=>value.map(r=>r.id===receipt.id?receipt:r))
       inform(resolution==='distinct'?'별도 거래로 확인했습니다. 승인 여부를 검토하세요.':'중복 확정으로 정산에서 제외했습니다.')
+      onChange?.()
       verify('');keep(undefined)
     }catch(e){alert(reason(e));reload(x=>x+1)}
     finally{lock(false)}
@@ -76,28 +115,52 @@ export function Inbox({month,setMonth}:{month:string;setMonth:(value:string)=>vo
       generation.current++
       setRecords(value=>value.map(r=>r.id===receipt.id?receipt:r))
       inform(action==='return'?'사원에게 보완을 요청했습니다.':'영수증을 승인했습니다.')
+      onChange?.()
       write('');keep(undefined)
     }catch(e){alert(reason(e));reload(x=>x+1)}
     finally{lock(false)}
   }
   return <section className="block">
+    {!target&&<>
     <div className="section-title">
       <h2>사원 제출 내역</h2><div className="actions"><Month month={month} set={value=>{
-        setMonth(value);setRecords([]);setDepartment('');search('');pick('');load(true);sync()
+        setMonth(value);setRecords([]);change(fresh);setDepartment('');search('');pick('');load(true);sync()
       }}/><button className="link" disabled={busy} onClick={sync}><Icon name="reset"/>다시 조회</button></div>
     </div>
     <div className="panel inbox-tools">
-      <input type="search" placeholder="사번, 이름, 거래처, 승인번호" aria-label="사원 제출 내역 검색" value={query} onChange={e=>search(e.target.value)}/>
+      <input type="search" placeholder="이름, 사번, 거래처, 승인번호, 프로젝트" aria-label="사원 제출 내역 검색" value={query} onChange={e=>search(e.target.value)}/>
       <select aria-label="소속 부서" value={department} onChange={e=>setDepartment(e.target.value)}>
         <option value="">전체 부서</option>{Array.from(new Set(records.map(r=>r.department))).map(d=><option key={d}>{d}</option>)}
       </select>
       <select aria-label="승인 상태" value={filter} onChange={e=>setFilter(e.target.value as typeof filter)}>
-        <option value="all">전체 상태</option>{Object.entries(stateNames).map(([key,label])=><option value={key} key={key}>{label} · {records.filter(r=>r.workflow?.state===key).length}건</option>)}
+        <option value="all">전체 상태</option>{Object.entries({...stateNames,suspect:'중복 의심',confirmed:'중복 확정',missingAmount:'금액 미확인',first:'신규 제출',resubmitted:'수정 후 제출'}).map(([key,label])=><option value={key} key={key}>{label} · {records.filter(r=>includesState(r,key as InboxFilter)).length}건</option>)}
       </select>
     </div>
+    <div className="finance-filter">
+      <label>검색 대상<select value={mode} onChange={e=>apply({mode:e.target.value})}>
+        <option value="member">결제자와 동반자 포함</option><option value="payer">결제자 기준</option><option value="companion">동반자만</option>
+      </select></label>
+      <label>제출함 정렬<select value={sort} onChange={e=>apply({sort:e.target.value})}>
+        {Object.entries({default:'기본 순서',new:'최신순',old:'오래된 순',high:'결제금액 높은 순',low:'결제금액 낮은 순',submitted:'승인 대기 우선',returned:'보완 요청 우선',suspect:'중복 의심 우선'}).map(([k,label])=><option value={k} key={k}>{label}</option>)}
+      </select></label>
+      <label>프로젝트<select value={project} onChange={e=>apply({project:e.target.value})}><option value="">전체 프로젝트</option>
+        <option value="__unassigned__">프로젝트 미지정</option>{lookups.projects.map(p=><option key={p.id} value={p.id}>{p.name}</option>)}
+      </select></label>
+      <label>계정과목<select value={category} onChange={e=>apply({account:e.target.value})}><option value="">전체 계정과목</option>
+        {lookups.accounts.map(a=><option key={a.account} value={a.account}>{a.name}</option>)}
+      </select></label>
+      <label>시작일<input type="date" value={from} onChange={e=>{setRecords([]);apply({from:e.target.value})}}/></label>
+      <label>종료일<input type="date" value={to} onChange={e=>{setRecords([]);apply({to:e.target.value})}}/></label>
+    </div>
+    <div className="finance-heading">
+      <small>{from||to?(from||'처음')+' ~ '+(to||'현재'):month} · 적용 조건 {count}개 · 결과 {visible.length}건</small>
+      <button className="link" onClick={()=>{if(from||to)setRecords([]);change(fresh);setFilter('all');setDepartment('');search('');pick('');sync()}}>필터 초기화</button>
+    </div>
+    {from&&to&&from>to&&<Alert>시작일은 종료일보다 늦을 수 없습니다.</Alert>}
+    </>}
     <Alert>{error}</Alert><Alert ok>{message}</Alert>
     {!row?<div className="panel empty"><Icon name="empty"/>{loading?'제출 내역을 조회하고 있습니다.':'조건에 맞는 제출 내역이 없습니다.'}</div>:<div className="review-grid">
-      <section className="panel queue block"><h3>제출 내역 {visible.length}건</h3>
+      {!target&&<section className="panel queue block"><h3>제출 내역 {visible.length}건</h3>
         <div className="buro queue-items">
           {visible.map(r=><OpenRow key={r.id} disabled={busy} selected={row.id===r.id}
             title={r.merchantName} subtitle={r.employeeName+' · '+(r.paidOn?.replaceAll('-','.')??'—')+' · '+r.department}
@@ -105,7 +168,7 @@ export function Inbox({month,setMonth}:{month:string;setMonth:(value:string)=>vo
             tone={checkSettlement(r).blocked?0:r.workflow?.state==='approved'?2:r.workflow?.state==='returned'?0:1}
             action={()=>{pick(r.id);inform('');alert('')}}/>)}
         </div>
-      </section>
+      </section>}
       <section className="panel block">
         <div className="section-title"><h2>{row.merchantName}</h2><Flag value={stateName(row)}/></div>
         {row.duplicateState==='suspect'&&<div role="alert" className="review-partial">
@@ -128,6 +191,12 @@ export function Inbox({month,setMonth}:{month:string;setMonth:(value:string)=>vo
             ['프로젝트',lookups.projects.find(p=>p.id===row.projectId)?.name??row.projectId]
           ].map(([title,value],i)=><div key={title} className={check?.conflict&&i<5||value==null||value==='미확인'&&[0,4].includes(i)?'amount-error':undefined}><dt>{title}</dt><dd>{value??'미선택'}</dd></div>)}
         </dl>
+        {row.companions.length>0&&<ul className="participant-list" aria-label="동반자 명단">
+          {row.companions.map((c,i)=><li key={i}>{c.type==='internal'?<>
+            <small>내부</small><b>{c.name||'사원'} · {c.employeeNo}</b><small>{c.department}</small>
+          </>:<><small>외부</small><b>{c.name}</b></>}</li>)}
+        </ul>}
+        {row.workflow?.updatedAt&&<small>최근 변경 · {new Date(row.workflow.updatedAt).toLocaleString('ko-KR')}</small>}
         {check?.blocked&&<div role="alert" className="settlement-error"><b>승인 불가 · 사원에게 보완을 요청하세요.</b>
           {check.issues.map(x=><p key={x}>{x}</p>)}
           {state!=='returned'&&<button className="link" onClick={()=>{write(check.issues.join(' / ')+' · 원본과 사용 정보를 확인해 주세요.');keep(row.workflow?.version)}}>보완 사유에 넣기</button>}

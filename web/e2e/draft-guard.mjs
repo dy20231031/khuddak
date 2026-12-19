@@ -274,6 +274,7 @@ async function editConflict(p,s){
   s.rows=[{...receipt,id:'synthetic',employeeName:owner.name,department:owner.department,
     workflow:{version:2,state:'submitted',updatedAt:null,reason:null},expenseAmount:16000,totalCompanions:0}]
   await click(p,'다시 조회')
+  await click(p,'전체 내역 보기')
   await click(p,'수정')
   assert.equal(await stored(p),null)
   await field(p,'총 결제금액').fill('17000')

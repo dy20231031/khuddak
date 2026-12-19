@@ -1,9 +1,10 @@
 import {useEffect,useRef,useState} from 'react'
-import {api,monthNow,reason,stateName,won,type Aggregate,type Receipt,type Summary} from './api'
+import {api,monthNow,reason,stateName,won,type Aggregate,type Receipt,type Summary,type Employee,type Project} from './api'
+import {initialExtra,queryOf,exportChoices,SearchFilters,Totals,Groups,ReceiptReview,type PersonMode,type Extra} from './FinanceViews'
 import {Alert,Exports,Flag,Icon,Month} from './common'
 import './monthly.css'
 
-type Scope={department:string;employeeNo:string;reveal:boolean}
+type Scope={department:string;employeeNo:string;reveal:boolean;extra:Extra}
 type Data={summary:Summary;items:Receipt[]}
 type Report={month:string;scope:Scope}&({data:Data;error?:never}|{error:string;data?:never})
 type Options={month:string;people:Summary['byEmployee'];teams:Summary['byDepartment']}
@@ -32,40 +33,66 @@ function GroupAmounts({row}:{row:Aggregate}){
   </>
 }
 
-export function Monthly({month,setMonth}:{month:string;setMonth:(s:string)=>void}){
-  const [scope,setScope]=useState<Scope>({department:'',employeeNo:'',reveal:false})
-  const {department,employeeNo}=scope
+export function Monthly({month,setMonth,initialStatus=''}:{month:string;setMonth:(s:string)=>void;initialStatus?:string}){
+  const [scope,setScope]=useState<Scope>({department:'',employeeNo:'',reveal:false,extra:{...initialExtra,status:initialStatus}})
+  const {department,employeeNo,extra}=scope
+  const [projects,setProjects]=useState<Project[]>([])
+  const [directory,setDirectory]=useState<Employee[]>([])
+  const [exportScope,chooseExport]=useState('current')
+  const [inspecting,inspect]=useState<Receipt>()
+  const [resetIndex,reset]=useState(0)
+  const query=queryOf(month,department,employeeNo,extra)
+  const period=extra.from||extra.to?(extra.from||'처음')+' ~ '+(extra.to||'현재'):month
+  const invalid=!!(extra.from&&extra.to&&extra.from>extra.to)
+  useEffect(()=>{
+    api<{items:Project[]}>('/lookups/projects').then(v=>setProjects(v.items)).catch(()=>{})
+    api<{items:Employee[]}>('/lookups/employees').then(v=>setDirectory(v.items)).catch(()=>{})
+  },[])
   const [options,setOptions]=useState<Options>()
   const [report,setReport]=useState<Report>()
   const details=useRef<HTMLHeadingElement>(null)
   // A new selection always has a new identity, including A → B → A and manual refresh.
   const current=report?.month===month&&report.scope===scope?report:undefined
   const catalog=options?.month===month?options:undefined
-  const people=catalog?.people.filter(p=>!department||p.department===department)??[]
+  const employees=new Map(directory.map(p=>[p.employeeNo,p]))
+  for(const p of [...catalog?.people??[],...current?.data?.summary.participations??[]]){
+    employees.set(p.employeeNo,{employeeNo:p.employeeNo,name:p.employeeName,department:p.department})
+  }
+  const people=Array.from(employees.values()).filter(p=>extra.mode!=='employeeNo'||!department||p.department===department)
+  const departments=Array.from(new Set([...(catalog?.teams??[]).map(d=>d.department),...directory.map(d=>d.department)]))
+  const choices=new Map(projects.map(p=>[p.id,p]))
+  for(const p of current?.data?.summary.byProject??[])if(p.projectId&&!choices.has(p.projectId)){
+    choices.set(p.projectId,{id:p.projectId,name:p.projectName,active:true})
+  }
   const data=current?.data
   const total=data?.summary.total
   function select(team='',person='',reveal=false){
-    setScope({department:team,employeeNo:person,reveal})
+    setScope({department:team,employeeNo:person,reveal,extra})
+  }
+  function patch(changes:Partial<Extra>){
+    setScope({...scope,reveal:false,extra:{...extra,...changes}})
+  }
+  function choosePerson(no:string,mode:PersonMode){
+    setScope({...scope,employeeNo:no,reveal:true,extra:{...extra,mode}})
   }
   function changeMonth(value:string){
     if(value!==month)setOptions(undefined)
     setMonth(value)
-    select()
+    setScope({department:'',employeeNo:'',reveal:false,extra:initialExtra})
+    chooseExport('current');reset(i=>i+1)
   }
 
   useEffect(()=>{
     const controller=new AbortController()
     const signal=AbortSignal.any([controller.signal,AbortSignal.timeout(15_000)])
-    const query=new URLSearchParams({month})
-    if(scope.department)query.set('department',scope.department)
-    if(scope.employeeNo)query.set('employeeNo',scope.employeeNo)
+    if(invalid){setReport({month,scope,error:'시작일은 종료일보다 늦을 수 없습니다.'});return}
     Promise.all([
       api<Summary>('/summary?'+query,{signal}),
       api<{items:Receipt[]}>('/receipts?'+query,{signal})
     ]).then(([summary,{items}])=>{
       if(controller.signal.aborted)return
       if(!consistent(summary,items.filter(r=>r.duplicateState!=='suspect')))throw new Error('조회 중에 등록 내역이 바뀌었습니다. 새로고침해 주세요.')
-      if(!scope.department&&!scope.employeeNo){
+      if(!scope.department&&!scope.employeeNo&&!extra.status&&!extra.projectId){
         setOptions({month,people:summary.byEmployee,teams:summary.byDepartment})
       }
       setReport({month,scope,data:{summary,items}})
@@ -82,23 +109,33 @@ export function Monthly({month,setMonth}:{month:string;setMonth:(s:string)=>void
       <div className="actions"><h2 id="monthly-title">월별 경비 집계</h2>
         <button className="link" onClick={()=>select(department,employeeNo)}><Icon name="reset"/>새로고침</button>
       </div>
-      <Exports month={month} department={department} employeeNo={employeeNo}/>
+      <div className="finance-exports">
+        <label>엑셀 다운로드 범위<select value={exportScope} onChange={e=>chooseExport(e.target.value)}>
+          {exportChoices.map(([id,label])=><option key={id} value={id}>{label}</option>)}
+        </select></label>
+        {current?.data&&!invalid&&<Exports month={month} query={exportScope==='current'?query:queryOf(month,department,employeeNo,{...extra,status:''})} scope={exportScope}/>}
+      </div>
     </div>
     <div className="panel monthly-tools">
       <Month month={month} set={changeMonth}/>
       <label>부서<select aria-label="부서" value={department} onChange={e=>select(e.target.value)}>
         <option value="">전체 부서</option>
-        {catalog?.teams.map(d=><option key={d.department}>{d.department}</option>)}
+        {departments.map(d=><option key={d}>{d}</option>)}
       </select></label>
       <label>사원<select aria-label="사원" value={employeeNo} onChange={e=>select(department,e.target.value)}>
         <option value="">전체 사원</option>
-        {people.map(p=><option key={p.employeeNo} value={p.employeeNo}>{p.employeeName} ({p.employeeNo})</option>)}
+        {people.map(p=><option key={p.employeeNo} value={p.employeeNo}>{p.name} ({p.employeeNo})</option>)}
       </select></label>
       <button className="btn" title="이번 달 전체 부서와 사원으로 초기화" onClick={()=>changeMonth(monthNow())}>필터 초기화</button>
     </div>
+    <SearchFilters key={resetIndex} extra={extra} patch={patch} person={employeeNo}
+      choose={no=>choosePerson(no,extra.mode)} projects={Array.from(choices.values())} staff={people}/>
+    <small className="finance-hint">조회 기간 {period} · 결제자 부서 기준 · 엑셀 {exportChoices.find(([k])=>k===exportScope)?.[1]}
+      {exportScope==='approved'?' · 승인 완료된 정산 대상만 내보냅니다.':' · 정산용 파일은 승인 완료만 선택하세요.'}</small>
     {!current&&<p role="status" className="progress">집계와 영수증 명세를 불러오고 있습니다.</p>}
     <Alert>{current?.error}</Alert>
     {data&&total&&<>
+      <Totals summary={data.summary} items={data.items} selected={extra.status} apply={status=>patch({status})}/>
       {data.items.length>total.receiptCount&&<div className="review-partial">전체 등록 {data.items.length}건 · 중복 검토 {data.items.length-total.receiptCount}건을 합계에서 제외했습니다.</div>}
       <div className="metrics panel" aria-label="조회 결과">
         <div><small>등록 내역</small><strong>{total.receiptCount}건</strong></div>
@@ -108,6 +145,7 @@ export function Monthly({month,setMonth}:{month:string;setMonth:(s:string)=>void
       {(total.missingTotalCount>0||total.missingExpenseCount>0)&&<p className="monthly-missing">
         <Icon name="warning" size={18}/>총액 미확인 {total.missingTotalCount}건 · 비용 미확인 {total.missingExpenseCount}건은 해당 합계에서 제외합니다.
       </p>}
+      <Groups items={data.items} summary={data.summary} person={choosePerson} selected={employeeNo} project={projectId=>patch({projectId})}/>
       {total.receiptCount>0&&<div className="monthly-groups">
         <section className="panel block">
           <div className="section-title"><h2>부서별</h2>
@@ -128,7 +166,7 @@ export function Monthly({month,setMonth}:{month:string;setMonth:(s:string)=>void
           <div className="table-scroll"><table aria-label="사원별 집계">
             <thead><tr><th>이름 · 사번</th><th>소속</th><th className="num">건수</th><th className="num">총액</th><th className="num">비용처리 금액</th></tr></thead>
             <tbody>{data.summary.byEmployee.map(p=><tr key={p.employeeNo}>
-              <td><button className="link" onClick={()=>select(department,p.employeeNo,true)}>{p.employeeName} · {p.employeeNo}<Icon name="next" size={16}/></button></td>
+              <td><button className="link" onClick={()=>choosePerson(p.employeeNo,'employeeNo')}>{p.employeeName} · {p.employeeNo}<Icon name="next" size={16}/></button></td>
               <td data-label="소속">{p.department}</td><GroupAmounts row={p}/>
             </tr>)}</tbody>
           </table></div>
@@ -137,15 +175,16 @@ export function Monthly({month,setMonth}:{month:string;setMonth:(s:string)=>void
       <section className="panel block monthly-details">
         <div className="section-title">
           <h2 ref={details} tabIndex={-1}>영수증 명세</h2>
-          <small>{[month,department,people.find(p=>p.employeeNo===employeeNo)?.employeeName,employeeNo,total.receiptCount+'건'].filter(Boolean).join(' · ')}</small>
+          <small>{[period,department,people.find(p=>p.employeeNo===employeeNo)?.name,employeeNo,data.items.length+'건'].filter(Boolean).join(' · ')}</small>
         </div>
         {!data.items.length?<p className="hint">{department||employeeNo?'조건에 맞는 영수증이 없습니다.':'선택한 월에 등록된 내역이 없습니다.'}</p>:
           <div className="table-scroll"><table aria-label="영수증 명세">
             <thead><tr><th>거래처</th><th>결제일</th><th>사원</th><th>부서</th>
               <th className="num">총액</th><th className="num">비용처리 금액</th><th>상태</th></tr></thead>
             <tbody>{data.items.map(r=><tr key={r.id}>
-              <td><strong>{r.merchantName}</strong></td><td data-label="결제일">{r.paidOn}</td>
-              <td data-label="사원">{r.employeeName}<small>{r.employeeNo}</small></td><td data-label="부서">{r.department}</td>
+              <td><button className="link" onClick={()=>inspect(r)}>{r.merchantName}</button></td><td data-label="결제일">{r.paidOn}</td>
+              <td data-label="사원">{r.employeeName}<small>{r.employeeNo} · 동반 {r.totalCompanions}명</small>
+                <small>{r.projectId?choices.get(r.projectId)?.name??r.projectId:'프로젝트 미지정'}</small></td><td data-label="부서">{r.department}</td>
               <td data-label="총액" className="num">{won(r.total)}</td>
               <td data-label="비용처리 금액" className="num">{won(r.expenseAmount)}</td>
               <td data-label="상태"><Flag value={r.duplicateState==='suspect'?(r.duplicateResolution==='duplicate'?'중복 확정':'중복 의심'):stateName(r)}/></td>
@@ -153,5 +192,9 @@ export function Monthly({month,setMonth}:{month:string;setMonth:(s:string)=>void
           </table></div>}
       </section>
     </>}
+    {inspecting&&<ReceiptReview row={inspecting} close={changed=>{
+      inspect(undefined)
+      if(changed)setScope({...scope,reveal:false})
+    }}/>}
   </section>
 }
