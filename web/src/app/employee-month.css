@@ -1,0 +1,55 @@
+.employee-month>.metrics{grid-template-columns:repeat(4,minmax(0,1fr));margin-bottom:24px}
+.employee-month .metrics>div{grid-template-rows:auto auto 1fr;align-content:start;justify-content:stretch;gap:4px}
+.employee-month .metrics>div:nth-child(2),.employee-month .metrics>div:nth-child(3){text-align:right}
+.employee-month .metrics .employee-missing,.kd-mobile .kd-month-summary .employee-missing{
+  margin:0;font-size:14px;line-height:22px;font-weight:500;color:#8a4009
+}
+.employee-returns{
+  display:inline-flex;align-items:center;align-self:start;justify-self:start;
+  gap:4px;min-height:28px;color:var(--main);font-size:15px;font-weight:600
+}
+.employee-returns:hover,.employee-returns:focus-visible{text-decoration:underline;text-underline-offset:3px}
+.employee-filters{
+  display:grid;grid-template-columns:minmax(240px,440px) minmax(142px,200px) auto;gap:12px;align-items:center
+}
+.employee-filters>.link{justify-self:end}
+.employee-scope{
+  display:flex;align-items:center;justify-content:space-between;
+  gap:12px;padding:8px 14px;border-radius:10px;background:#dbeafe;color:#003b90
+}
+.employee-scope p{font-size:15px;line-height:23px}
+.employee-scope button{flex:none}
+.employee-month .wide-table th,.employee-month .wide-table td:first-child{white-space:nowrap}
+.employee-month .wide-table td:nth-child(2){min-width:152px}
+.employee-month .wide-table td:last-child .link{white-space:nowrap}
+.employee-reason{
+  display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;
+  max-width:360px;overflow:hidden;color:#8a4009;margin-top:4px
+}
+.kd-mobile .kd-row>.kd-month-reason{
+  grid-column:1/-1;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;
+  white-space:normal;overflow-wrap:anywhere;color:#8a4009
+}
+.kd-mobile .kd-summary.kd-month-summary{grid-template-columns:1fr;gap:12px}
+.kd-month-summary>div{display:grid;grid-template-columns:auto minmax(0,1fr);align-items:center;gap:4px 12px}
+.kd-summary.kd-month-summary>div+div{padding:0;border:0}
+.kd-month-summary dd{text-align:right;margin:0}
+.kd-month-summary dd.employee-missing{grid-column:1/-1}
+@media(max-width:1100px){
+  .employee-month .metrics>div{padding-inline:14px}
+  .employee-month .metrics strong{font-size:22px}
+}
+@media(max-width:760px){
+  .phone-home.employee-home{margin-inline:0}
+  .employee-month>.metrics{grid-template-columns:1fr}
+  .employee-month .metrics>div{padding-inline:0;flex-wrap:wrap;justify-content:space-between;gap:0 12px;text-align:left}
+  .employee-month .metrics strong{font-size:20px}
+  .employee-month .metrics .employee-missing{flex-basis:100%;text-align:right}
+  .employee-returns{flex-basis:100%;justify-content:space-between;min-height:52px}
+  .employee-filters{grid-template-columns:1fr auto;gap:8px 16px}
+  .employee-filters input{grid-column:1/-1}
+  .employee-filters select{height:52px}
+  .employee-month .section-title>.actions>.btn{padding-inline:8px;gap:6px;font-size:15px}
+  .employee-scope{flex-wrap:wrap;gap:0;padding-block:12px}
+  .employee-scope .link{margin-left:auto}
+}

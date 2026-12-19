@@ -33,20 +33,23 @@ export function ReceiptCard({ receipt, onSelect }: {
     <span className="kd-stack">
       <strong>{receipt.merchant || '거래처 미확인'}</strong>
       <small>{receipt.paidOn || '결제일 미확인'}</small>
-      {receipt.reason&&<small className="kd-reason">{receipt.reason}</small>}
     </span>
     <span className="kd-stack kd-right">
       <strong>{won(receipt.total)}</strong>
       <span className="kd-badge" data-done={receipt.status === '등록 완료'||receipt.status === '승인 완료'} data-sent={receipt.status==='제출 완료'}>{receipt.status}</span>
     </span>
     <Icon name="next" />
+    {receipt.reason&&<small className="kd-reason kd-month-reason">보완 사유 · {receipt.reason}</small>}
   </button>
 }
 
 export type HomeProps = {
   // Only the current employee's actionable items, filtered by the app.
   pending: readonly EmployeeReceipt[]
-  month: { label: string; count: number; total: number | null }
+  month: {
+    label: string; count: number; total: number | null; expense?: number | null
+    missingTotal?: number; missingExpense?: number; placeholder?: string
+  }
   onCapture: () => void
   onAlbum?: () => void
   onManual?: () => void
@@ -78,9 +81,12 @@ export function EmployeeHome({ pending, month, onCapture, onAlbum, onManual, onS
     {priority === 'review' && capture}
     <section className="kd-panel">
       <h2>{month.label} 등록 내역</h2>
-      <dl className="kd-summary">
-        <div><dt>등록 건수</dt><dd>{month.count}건</dd></div>
-        <div><dt>합계</dt><dd>{won(month.total)}</dd></div>
+      <dl className={month.expense===undefined?'kd-summary':'kd-summary kd-month-summary'}>
+        <div><dt>등록 건수</dt><dd>{month.placeholder||month.count+'건'}</dd></div>
+        <div><dt>결제 합계</dt><dd>{month.placeholder||won(month.total)}</dd>
+          {!month.placeholder&&!!month.missingTotal&&<dd className="employee-missing">미확인 {month.missingTotal}건 제외</dd>}</div>
+        {month.expense!==undefined&&<div><dt>비용처리 합계</dt><dd>{month.placeholder||won(month.expense)}</dd>
+          {!month.placeholder&&!!month.missingExpense&&<dd className="employee-missing">미확인 {month.missingExpense}건 제외</dd>}</div>}
       </dl>
       <button type="button" className="kd-secondary" onClick={onHistory}>전체 내역 보기</button>
     </section>
