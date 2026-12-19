@@ -1,9 +1,10 @@
 import {useEffect,useState,type FormEvent} from 'react'
 import {createRoot} from 'react-dom/client'
-import {api,post,reason,type Settings,type User} from './api'
+import {api,post,reason,clearView,type Settings,type User} from './api'
 import {Alert,Brand,Icon} from './common'
 import {EmployeeApp} from './EmployeeApp'
 import {AdminApp} from './AdminApp'
+import {EnswerDock} from './EnswerDock'
 import './app.css'
 
 function RoleArt({admin}:{admin:boolean}){
@@ -109,8 +110,13 @@ function App(){
   const [expired,lock]=useState(false)
   const [warning,warn]=useState('')
   function clear(){
+    clearView()
     setUser(null);configure(undefined);setError('');lock(false);warn('')
   }
+  useEffect(()=>{
+    window.addEventListener('khuddak:changed',clear)
+    return ()=>window.removeEventListener('khuddak:changed',clear)
+  },[])
   useEffect(()=>{
     let live=true
     api<{user:User|null}>('/session').then(x=>{if(live)setUser(x.user)}).catch(e=>setError(reason(e)))
@@ -153,7 +159,8 @@ function App(){
     <main className="page">
       {warning&&<div className="actions"><Alert>{warning}</Alert><button className="link" onClick={()=>warn('')}>알림 닫기</button></div>}
       {settings.profile==='submission'&&<Alert>합성 자료 전용 · 실제 영수증과 개인정보를 업로드하지 마세요.</Alert>}
-      {user.role==='employee'?<EmployeeApp user={user} settings={settings}/>:<AdminApp settings={settings}/>}
+      {user.role==='employee'?<EmployeeApp user={user} settings={settings}/>:<AdminApp settings={settings} locked={expired}/>}
+      {user.role==='employee'&&settings.enswer&&!expired&&<EnswerDock role="employee"/>}
     </main>
   </div></>
 }

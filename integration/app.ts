@@ -9,6 +9,7 @@ import {previewDocument} from './preview.ts'
 import {recognition} from './recognition.ts'
 import {confirmations} from './confirmation.ts'
 import {decideReceipt} from './workflow.ts'
+import {enswerEndpoint} from './enswer.ts'
 
 const root=resolve(import.meta.dirname,'..')
 const types:Record<string,string>={html:'text/html; charset=utf-8',js:'text/javascript; charset=utf-8',
@@ -21,6 +22,8 @@ export function createService(options:{dataDir:string;lookup?:LookupCatalog;code
   mkdirSync(dataDir,{recursive:true,mode:0o700})
   const lookup=options.lookup??createSyntheticLookup()
   const auth=sessions(options.codes??accessCodes(dataDir,lookup),lookup)
+  const enswer=env.KHUDDAK_ENSWER==='1'
+  const ask=enswerEndpoint(enswer,lookup,auth.scope)
   const reviews=confirmations(dataDir)
   const ai=recognition(env,undefined,options.send)
   const vision=visionEndpoint(env,ai)
@@ -52,7 +55,8 @@ export function createService(options:{dataDir:string;lookup?:LookupCatalog;code
     const user=auth.scope(req)
     if(path==='/api/settings'&&req.method==='GET')
       return reply(res,{provider:ai.describe(),workbookAccounts:options.workbookAccounts??0,organization:lookup.source,
-        profile:env.KHUDDAK_PROFILE??'local'})
+        profile:env.KHUDDAK_PROFILE??'local',enswer})
+    if(path==='/api/enswer/ask')return ask(req,res,store)
     const history=/^\/api\/receipts\/([^/]+)\/workflow$/.exec(path)
     if(history){
       if(req.method!=='GET')throw new ValidationError(405,'METHOD','검수 이력은 조회만 할 수 있습니다.')
