@@ -30,6 +30,8 @@
 | 등록 응답 유실 | 같은 화면에서 입력을 유지하고 다시 한 번 제출한다. 내용이 같으면 같은 등록 키로 기존 결과를 받는다. 창을 닫았다면 먼저 월과 승인번호로 기존 내역을 찾는다. |
 | 다른 기기의 수정 | 서버가 이전 버전의 저장을 거절한다. 최신 내역을 확인하고 필요한 항목만 다시 입력한다. |
 | 오래 걸리는 대량 PDF | 분석 중단으로 이미 읽은 후보를 남긴다. 남은 자료를 나누어 추가하거나 수동 보완한다. 자료가 모두 준비될 때까지 ‘대상 전표의 증빙을 모두 올림’을 선택하지 않는다. |
+| 원본 일부만 실패 | ‘다시 확인할 원본’에서 실패한 파일만 선택해 재시도하거나 교체한다. 이미 읽거나 보완한 항목은 유지된다. 재처리 목록은 현재 화면에만 남는다. |
+| 사진 선택을 취소함 | 사진 화면에서 ‘← 이전’을 누른다. 기존 사진과 입력 단계로 돌아간다. 교체를 확정하면 재인식은 빈칸만 채운다. |
 | 내부 모델 접속 실패·빈 응답 | 로컬 판독값과 전표 대조를 유지한다. 자동 재시도는 없다. 사람이 검토를 마치고, 필요하면 10초 이상 지난 뒤 직접 한 건만 요청한다. |
 | 공통 주소가 열리지 않음 | 승인된 제출용 합성 서버 또는 준비된 로컬 실행본과 독립 브라우저 프로필로 계속한다. 사용한 환경을 발표에서 밝힌다. |
 | 서버 재시작 | 같은 프로필·데이터 폴더로 다시 시작하고 로그인한다. 저장된 영수증·사진·검수는 유지된다. 업로드 대조 화면은 같은 자료를 다시 선택해 기록을 조회한다. 저장 전 편집은 브라우저에만 있다. |
@@ -49,12 +51,19 @@ node --disable-warning=ExperimentalWarning web/e2e/monthly.mjs
 node --disable-warning=ExperimentalWarning web/e2e/session-change.mjs
 node --disable-warning=ExperimentalWarning web/e2e/https-restart.mjs
 node --disable-warning=ExperimentalWarning web/e2e/process-restart.mjs
+node --disable-warning=ExperimentalWarning web/e2e/employee-month.mjs
+node --disable-warning=ExperimentalWarning web/e2e/camera-fallback.mjs
+node --disable-warning=ExperimentalWarning web/e2e/batch-recovery.mjs
 node demo/generate.mjs
 node --disable-warning=ExperimentalWarning web/e2e/documents.mjs ../demo-samples
 node --disable-warning=ExperimentalWarning web/e2e/enswer.mjs ../demo-samples
 ```
 
 ## 12월 19일 자동 검사 기록
+
+- 사원의 월 전체 건수·결제액·비용처리액을 320·360·390·768·1024·1440px에서 확인했다. 보완 요청 1건으로 좁힌 목록에서 두 종류의 엑셀은 해당 사원의 월 전체 5건을 출력했다. 미인식·실제 0원·빈 달과 조회 실패 후 재시도를 구분했다.
+- Edge 360·390px에서 카메라용 입력과 앨범용 입력, 취소, 같은 사진 재선택, 교체 취소, 늦게 도착한 변환 결과 무시를 확인했다. 기기 자체의 촬영과 권한 거절은 이 검사에 포함되지 않는다.
+- 관리자가 원본 4개에서 후보 3건만 읽은 뒤 실패한 파일 2개만 재시도해 5건, 마지막 파일을 교체해 6건을 확인했다. 성공한 후보와 직접 수정한 위치가 보존됐다. 이 장애 검사는 모의 응답을 사용했다.
 
 - 로컬 HTTPS와 임시 인증서로 Edge 독립 세션 네 개를 열어 둔 채 서버를 종료하고 같은 주소와 저장소로 다시 시작했다. 종료는 1.01~1.03초, 재기동과 상태 점검은 0.10초 이내였다. 이전 쿠키 거부, 재인증, 사진 일치, 보완 사유, 재제출·승인 이력 및 사원별 엑셀을 확인했다.
 - 별도로 Windows에서 합성 데이터만 사용한 시연 서버 프로세스를 두 번 강제 종료하고 같은 주소에 다시 실행했다. 첫 번째는 보완 요청 후, 두 번째는 승인 후에 종료했다. 미인식 총액을 16,000원으로 보완하고 부가세 0원을 유지했다. 이전 세션 만료, 중복 재전송 1건 유지, 타인 사진 차단, 4단계 이력, 월 합계와 정규·모바일·상세 시트 재열기를 0.84초에 확인했다.
