@@ -15,6 +15,35 @@ def emit(kind, **kwargs):
     print(json.dumps(dict(type=kind, **kwargs), ensure_ascii=False, allow_nan=False), file=OUT, flush=True)
 
 
+def inference_threads():
+    # Leave room for the web server and the rest of the evaluation laptop.
+    available = getattr(os, 'process_cpu_count', os.cpu_count)() or 1
+    if available < 4:
+        return max(1, available - 1)
+    return min(6, max(3, available // 3))
+
+
+def cpu_sessions(ocr, settings):
+    """Pass local sessions to RapidOCR so idle stages do not spin on the CPU."""
+    import onnxruntime as ort
+    from omegaconf import flag_override
+
+    threads = inference_threads()
+    for task in ('Det', 'Cls', 'Rec'):
+        options = ort.SessionOptions()
+        options.log_severity_level = 4
+        options.enable_cpu_mem_arena = False
+        options.intra_op_num_threads = 1 if task == 'Cls' else threads
+        options.inter_op_num_threads = 1
+        options.add_session_config_entry('session.intra_op.allow_spinning', '0')
+        # Split long operations into shrinking chunks on heterogeneous cores.
+        options.add_session_config_entry('session.dynamic_block_base', '4')
+        cfg = ocr.cfg[task]
+        with flag_override(cfg, 'allow_objects', True):
+            cfg.session = ort.InferenceSession(settings[f'{task}.model_path'], sess_options=options,
+                                               providers=['CPUExecutionProvider'])
+
+
 def engine(warmup=False):
     import rapidocr
     from rapidocr import RapidOCR, LangRec, OCRVersion, ModelType
@@ -35,6 +64,8 @@ def engine(warmup=False):
             settings[f'{task}.model_path'] = str(model)
     cv2.setNumThreads(1)
     ocr = RapidOCR(params=settings)
+    if not warmup:
+        cpu_sessions(ocr, settings)
 
     def recognize(image):
         result = ocr(cv2.cvtColor(np.array(image), cv2.COLOR_RGB2BGR),
