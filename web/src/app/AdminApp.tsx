@@ -1,3 +1,5 @@
+import {OpenRow} from './BuroList'
+import {Proof} from './Proof'
 import {useEffect,useMemo,useRef,useState} from 'react'
 import {reconcile,type Finding,type Line,type Scan,type Status} from '../core/ledger'
 import {api,monthNow,post,readERP,reason,won,type Decision,type Receipt,type Settings} from './api'
@@ -35,8 +37,8 @@ function ComparePanel({status,rows,reasons,confirmed,busy,onConfirm}:PanelProps)
     </tr></thead>
       <tbody>{rows.map(r=><tr key={r.label} className={r.equal===false?'different':r.equal===null?'absent':''}>
         <th scope="row">{r.label}<small>{r.equal===null?'미확인':r.equal?'일치':'다름'}</small></th>
-        <td data-label="영수증">{r.receipt}</td><td data-label="ERP">{r.erp}</td>
-        <td data-label="차액">{r.delta}</td><td data-label="전표행" className="source-line">{r.line}</td>
+        <td data-label="영수증">{r.receipt.replace(/^(\d{4})-(\d{2})-(\d{2})$/,'$1.$2.$3')}</td><td data-label="ERP">{r.erp.replace(/^(\d{4})-(\d{2})-(\d{2})$/,'$1.$2.$3')}</td>
+        <td data-label="차액">{r.delta}</td><td data-label="전표행" className="source-line">{r.line.split(' + ').map((line,i)=><span key={i}>{i>0&&' + '}<span className="line-id">{line}</span></span>)}</td>
       </tr>)}</tbody></table></div>
     <div className="explanation"><Flag value={status}/><div>{reasons.map(r=><p key={r}>{r}</p>)}
       {rows.filter(r=>r.suggestion).map(r=><b key={r.label}>{r.label} 권장값 {r.suggestion}</b>)}</div></div>
@@ -300,13 +302,13 @@ export function AdminApp({settings,locked=false}:{settings:Settings;locked?:bool
           <aside className="panel block queue">
             <div className="section-title"><h2>거래 목록</h2><button className="link" onClick={()=>chooseFilter('미검토')}>미검토만</button></div>
             <input type="search" value={search} aria-label="거래 목록 검색" placeholder="거래처, 전표행, 누락, 중복" onChange={e=>{const s=e.target.value;find(s);edit(null);select(findings.findIndex((r,i)=>count(filter,i)&&queryText(r).includes(s.toLowerCase())))}}/>
-            <div className="queue-items">{!positions.length?<small>조건에 맞는 거래가 없습니다.</small>:positions.map(i=>{
+            <div className="buro queue-items">{!positions.length?<small>조건에 맞는 거래가 없습니다.</small>:positions.map(i=>{
               const a=findings[i]
-              return <button key={i} className="queue-item" aria-pressed={selected===i} onClick={()=>chooseRow(i)}>
-                <span><b>{identityText(a)}</b><Flag value={a.status}/></span>
-                <span><small>{a.scan?.paidOn||a.row?.paidOn||'날짜 미확인'}</small><strong>{won(a.scan?a.scan.total:a.row?.total)}</strong></span>
-                <small>{decisions[refs[i]]?.confirmed?'검토 완료 · ':''}{a.scan?.location||tables(a)}</small>
-              </button>
+              return <OpenRow key={i} selected={selected===i} action={()=>chooseRow(i)}
+                icon="receipt_long" title={identityText(a)} value={won(a.scan?a.scan.total:a.row?.total)}
+                subtitle={(a.scan?.paidOn||a.row?.paidOn)?.replaceAll('-','.')||'날짜 미확인'}
+                tone={a.status==='불일치'?3:a.status==='일치'?2:0}
+                status={(decisions[refs[i]]?.confirmed?'검토 완료 · ':'')+a.status}/>
             })}</div>
           </aside>
 
@@ -315,7 +317,7 @@ export function AdminApp({settings,locked=false}:{settings:Settings;locked?:bool
               <div className="section-title"><h2>{identityText(f)}</h2>
                 <div className="actions"><Flag value={f.status}/>{current?.confirmed&&<Flag value="검토 완료"/>}
                   <button className="link" disabled={busy||loading} onClick={()=>requery(v=>v+1)}><Icon name="reset"/>기록 조회</button></div></div>
-              <div className="sources">
+              <div className="audit"><div className="evidence"><div className="sources">
                 <div><small>영수증 원본</small><strong>{source?.file||'원본 미연결'}</strong>
                   <p>{source?.location}</p>
                   {source&&<small>{source.source}{source.corrected?' · 직접 보완':''}</small>}</div>
@@ -323,6 +325,7 @@ export function AdminApp({settings,locked=false}:{settings:Settings;locked?:bool
                   <p>{tables(f)||'행 미연결'}</p><small>비용 {won(f.row?.expense)} · 부가세 {won(f.row?.vat)}</small></div>
               </div>
               {source&&<>
+                <Proof scan={source}/>
                 <div className="actions"><small>사업자 {source.businessNo||'미확인'} · {source.city||'지역 미확인'} · 면세 {won(source.exempt)}</small>
                   {source.originalFile&&<OriginalViewer key={[source.file,source.position,source.fingerprint].join('-')}
                     file={source.originalFile} position={source.position} title={source.file+' · '+source.location}
@@ -348,8 +351,9 @@ export function AdminApp({settings,locked=false}:{settings:Settings;locked?:bool
                       setScans(prev=>prev.map(s=>s===source?{...source,selectedId:c.row.id}:s));show('전체');identify([])
                     }}>이 거래 선택</button></div>)}</details>}
               </>}
+              </div>
               <ComparePanel status={f.status} rows={compareRows(f)} reasons={f.reasons}
-                confirmed={!!current?.confirmed} busy={busy||loading||!current||!!editing} onConfirm={confirmFinding}/>
+                confirmed={!!current?.confirmed} busy={busy||loading||!current||!!editing} onConfirm={confirmFinding}/></div>
               {current?.stamp&&<small>마지막 확인 변경 · {new Date(current.stamp).toLocaleString('ko-KR')}</small>}
               {engine!=='none'&&f.scan&&f.row&&
                 (personal?demoMode&&/^demo-[012]$/.test(f.scan.fingerprint??''):engine==='ollama'||!demoMode)&&

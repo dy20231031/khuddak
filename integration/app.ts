@@ -15,7 +15,7 @@ import {decideReceipt} from './workflow.ts'
 
 const root=resolve(import.meta.dirname,'..')
 const types:Record<string,string>={html:'text/html; charset=utf-8',js:'text/javascript; charset=utf-8',
-  css:'text/css; charset=utf-8',svg:'image/svg+xml',woff2:'font/woff2'}
+  css:'text/css; charset=utf-8',svg:'image/svg+xml',woff2:'font/woff2',png:'image/png'}
 
 export function createService(options:{dataDir:string;lookup?:LookupCatalog;codes?:Codes;env?:NodeJS.ProcessEnv;
     send?:typeof fetch;assets?:string;workbookAccounts?:number}) {
@@ -52,7 +52,7 @@ export function createService(options:{dataDir:string;lookup?:LookupCatalog;code
     if(!path.startsWith('/api/')){
       const file=path==='/'||path==='/index.html'?'index.html':path.slice(1)
       const type=types[file.split('.').pop()!]
-      if(req.method!=='GET'||!type||!(file==='index.html'||/^assets\/[a-zA-Z0-9._-]+\.(js|css|svg|woff2)$/.test(file))||
+      if(req.method!=='GET'||!type||!(file==='index.html'||/^assets\/[a-zA-Z0-9._-]+\.(js|css|svg|woff2|png)$/.test(file))||
          !existsSync(join(assets,file)))throw new ValidationError(404,'ASSET','화면을 찾을 수 없습니다. 웹 빌드를 확인하세요.')
       res.writeHead(200,{'Content-Type':type})
       res.end(readFileSync(join(assets,file)))

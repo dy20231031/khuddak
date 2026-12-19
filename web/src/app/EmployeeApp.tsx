@@ -1,5 +1,8 @@
+import {BuroKeypad} from './BuroKeypad'
+import {BuroHome} from './BuroHome'
+import {OpenRow,Shortcut} from './BuroList'
 import {useEffect,useRef,useState} from 'react'
-import {CaptureScreen,EmployeeHome,ReceiptCard,type EmployeeReceipt} from '../ui'
+import {CaptureScreen,type EmployeeReceipt} from '../ui'
 import {api,ApiError,demoPhoto,monthNow,post,readPhoto,reason,recognize,won,stateNames,
   type Account,type Draft,type Employee,type Project,type Receipt,type Settings} from './api'
 import {Alert,Exports,Flag,Icon,InfoFields,Month,unbalanced,useObjectURL} from './common'
@@ -13,7 +16,7 @@ const blank=(employeeNo:string):Draft=>({employeeNo,merchantName:'',businessNo:n
   total:null,taxableSupply:null,exempt:null,vat:null,projectId:null,purposeAccount:null,purposeSubAccount:null,companions:[]})
 const needsCheck=(r:Receipt)=>r.workflow?.state==='returned'||r.workflow?.state!=='approved'&&
   (r.vat===null||r.total===null||r.taxableSupply===null||!r.approvalNo||!r.purposeAccount||!r.projectId||unbalanced(r))
-const filters={all:'전체 상태',returned:stateNames.returned,check:'확인 필요',submitted:stateNames.submitted,approved:stateNames.approved} as const
+const filters={all:'전체 상태',pending:'확인할 영수증',returned:stateNames.returned,check:'확인 필요',submitted:stateNames.submitted,approved:stateNames.approved} as const
 type Filter=keyof typeof filters
 const statusOf=(r:Receipt)=>r.workflow?.state==='returned'?'returned':needsCheck(r)?'check':r.workflow?.state??'submitted'
 const returnedFirst=(a:Receipt,b:Receipt)=>Number(b.workflow?.state==='returned')-Number(a.workflow?.state==='returned')
@@ -33,7 +36,14 @@ function toDraft(r:Receipt){
   for(const field of Object.keys(result) as (keyof Draft)[])Object.assign(result,{[field]:r[field]})
   return result
 }
-export function EmployeeApp({user,settings}:{user:Employee;settings:Settings}){
+export function EmployeeApp({user,settings,logout}:{user:Employee;settings:Settings;logout:()=>void}){
+  const [mobile,setMobile]=useState(()=>matchMedia('(max-width:760px)').matches)
+  useEffect(()=>{
+    const media=matchMedia('(max-width:760px)')
+    const change=()=>setMobile(media.matches)
+    media.addEventListener('change',change)
+    return ()=>media.removeEventListener('change',change)
+  },[])
   const [stage,setStage]=useState<Stage>('home')
   const [month,setMonth]=useState(monthNow)
   const [rows,setRows]=useState<Receipt[]>([])
@@ -271,7 +281,7 @@ export function EmployeeApp({user,settings}:{user:Employee;settings:Settings}){
   }
   const term=query.trim().toLowerCase()
   const filtered=filter!=='all'||!!term
-  const list=rows.filter(r=>(filter==='all'||filter===statusOf(r))&&
+  const list=rows.filter(r=>(filter==='all'||(filter==='pending'?needsCheck(r):filter===statusOf(r)))&&
     [r.merchantName,r.approvalNo,r.paidOn,r.workflow?.reason].join(' ').toLowerCase().includes(term)).sort(returnedFirst)
   const fileInput=(mobile:boolean)=><input type="file" hidden ref={mobile?camera:picker}
     accept="image/jpeg,image/png,image/webp" capture={mobile?'environment':undefined}
@@ -297,18 +307,28 @@ export function EmployeeApp({user,settings}:{user:Employee;settings:Settings}){
 
   if(stage==='home'||stage==='history')return <>
     <Alert>{error||loadError}</Alert><Alert ok>{notice}</Alert>
-    {stage==='home'&&<div className="phone-home employee-home">
+    <div className={stage==='home'?'market-layout':'history'}>
+    {stage==='home'&&<>
       {fileInput(false)}
-      <EmployeeHome month={{label:month.replace('-', '년 ')+'월',count:rows.length,placeholder,
-          total:payment.amount,missingTotal:payment.missing,expense:expense.amount,missingExpense:expense.missing}}
-        pending={pending.map(card)} onSelect={select} onHistory={()=>{clearFilters();go('history')}} onCapture={start}
-        onAlbum={()=>picker.current?.click()} onManual={()=>{reset();manual()}}/>
-    </div>}
-    <div className={stage==='home'?'desktop-home employee-month':'employee-month'}>
-      <div className="headline"><div><h1>내 영수증</h1><p>{user.name} · {user.department}</p></div>
-        <div className="actions"><Month month={month} set={changeMonth}/>
-          <button className="btn" onClick={()=>{reset();manual()}}>직접 입력</button>
-          <button className="btn primary" onClick={start}><Icon name="plus"/>영수증 등록</button></div></div>
+      <BuroHome key={month} guest={false} user={user} logout={logout} mobile={mobile}
+        month={month} rows={rows} pending={pending} loading={loading} select={select} start={start}
+        album={()=>picker.current?.click()} manual={()=>{reset();manual()}}
+        history={(state,focus)=>{filterBy(state==='확인할 영수증'?'pending':'all');search('');go('history')
+          if(focus)requestAnimationFrame(()=>document.querySelector<HTMLInputElement>('.list-tools input')?.focus())
+        }}/>
+    </>}
+    {(!mobile||stage==='history')&&<div className="ledger">
+      {stage==='history'&&<button className="link home-link" onClick={()=>go('home')}><Icon name="back"/>홈으로</button>}
+      <div className="headline">
+        {stage==='history'?<h1>내 영수증</h1>:<h2>{user.name} · {user.department}</h2>}
+        <Month month={month} set={changeMonth}/>
+      </div>
+      {stage==='history'&&<div className="buro"><section className="flex justify-between gap-element-gap overflow-x-auto py-page-margin">
+        <Shortcut icon="photo_camera" action={start}>영수증 등록</Shortcut>
+        <Shortcut icon="edit_note" action={()=>{reset();manual()}}>직접 입력</Shortcut>
+        <Shortcut icon="notification_important" action={()=>{filterBy('returned');search('')}}>보완 요청</Shortcut>
+        <Shortcut icon="refresh" action={()=>{setError('');reload(i=>i+1)}}>다시 조회</Shortcut>
+      </section></div>}
       <section className="metrics panel" aria-label="월 전체 합계" aria-busy={loading}>
         <div><small>등록 건수</small><strong>{placeholder||rows.length+'건'}</strong></div>
         <div><small>결제 합계</small><strong>{placeholder||won(payment.amount)}</strong>
@@ -333,15 +353,20 @@ export function EmployeeApp({user,settings}:{user:Employee;settings:Settings}){
         {loading?<p role="status">불러오는 중…</p>:loadError?<p>월별 내역을 불러오지 못했습니다. 다시 조회해 주세요.</p>:!list.length?<div className="empty">
           <Icon name="empty" size={40}/><b>{rows.length?'검색 결과가 없습니다.':'이달에 등록된 영수증이 없습니다.'}</b>
           {!rows.length&&<button className="btn" onClick={start}><Icon name="camera"/>촬영 또는 파일 첨부</button>}</div>:<>
-          <div className="wide-table"><table><thead><tr><th>결제일</th><th>거래처</th><th>승인번호</th><th className="num">총액</th><th className="num">부가세</th><th className="num">비용처리 금액</th><th>상태</th><th>상세</th></tr></thead>
-            <tbody>{list.map(r=><tr key={r.id}><td>{r.paidOn}</td><td><button className="link" onClick={()=>select(r.id)}>{r.merchantName}</button>
-              {r.workflow?.state==='returned'&&<small className="employee-reason">보완 사유 · {r.workflow.reason}</small>}</td><td>{r.approvalNo??'미확인'}</td>
-              <td className="num">{won(r.total)}</td><td className="num">{won(r.vat)}</td><td className="num">{won(r.expenseAmount)}</td><td><Flag value={card(r).status}/></td>
-              <td><button className="link" onClick={()=>select(r.id)}>{r.workflow?.state==='approved'?'보기':r.workflow?.state==='returned'?'보완':'수정'}</button></td></tr>)}</tbody></table></div>
-          <div className="kd-mobile small-list">{list.map(r=><ReceiptCard key={r.id} receipt={card(r)} onSelect={select}/>)}</div>
+          {!mobile&&stage==='history'&&<div className="wide-table"><table><thead><tr><th>결제일</th><th>거래처</th><th>승인번호</th><th className="num">총액</th><th className="num">부가세</th><th className="num">비용처리 금액</th><th>사용 목적</th><th>프로젝트</th><th>상태</th><th>상세</th></tr></thead>
+            <tbody>{list.map(r=><tr key={r.id}><td>{r.paidOn?.replaceAll('-','.')}</td><td><button className="link" onClick={()=>select(r.id)}>{r.merchantName}</button>{r.workflow?.state==='returned'&&<small className="return-reason">{r.workflow.reason}</small>}</td><td>{r.approvalNo??'미확인'}</td>
+              <td className="num">{won(r.total)}</td><td className="num">{won(r.vat)}</td><td className="num">{won(r.expenseAmount)}</td><td>{accounts.find(a=>a.account===r.purposeAccount)?.name??r.purposeAccount??'—'}</td>
+              <td>{projects.find(p=>p.id===r.projectId)?.name??r.projectId??'—'}</td><td><Flag value={card(r).status}/></td>
+              <td><button className="link" onClick={()=>select(r.id)}>{r.workflow?.state==='approved'?'보기':r.workflow?.state==='returned'?'보완':'수정'}</button></td></tr>)}</tbody></table></div>}
+          {(mobile||stage==='home')&&<div className="buro open-list">
+            {list.map(r=><OpenRow key={r.id} aria={mobile?undefined:r.merchantName} title={r.merchantName} subtitle={(r.workflow?.state==='returned'&&r.workflow.reason)||r.paidOn?.replaceAll('-','.')||'—'}
+              value={won(r.total)} status={card(r).status} icon="receipt_long" action={()=>select(r.id)}
+              tone={r.workflow?.state==='approved'?2:needsCheck(r)?0:1}/>)}
+          </div>}
         </>}
-        <p className="hint">비용구분은 원본 계정표와 전표에서 확인된 경우에만 표시합니다. 빈칸 사유는 매핑상태 시트에서 확인하세요.</p>
+        {stage==='history'&&<p className="hint">비용구분은 원본 계정표와 전표에서 확인된 경우에만 표시합니다. 빈칸 사유는 매핑상태 시트에서 확인하세요.</p>}
       </section>
+    </div>}
     </div>
   </>
 
@@ -368,7 +393,7 @@ export function EmployeeApp({user,settings}:{user:Employee;settings:Settings}){
         <Alert>{error}</Alert>
         {conflict&&<button className="btn" disabled={working} onClick={latest}><Icon name="reset"/>최신 내역 다시 보기</button>}
         {stage==='amount'?<>
-          {!approved&&<p className="hint">인식한 항목은 원본과 비교하세요. 빈칸은 미확인으로 저장됩니다.</p>}
+          {!approved&&<BuroKeypad value={draft} save={patch}/>}
           <fieldset className="block form-section" disabled={approved}><InfoFields value={draft} change={patch}/></fieldset>
           {duplicate&&<Alert>같은 승인번호·사업자번호·결제일의 등록 내역이 있습니다.</Alert>}
           <div className="actions between">

@@ -93,6 +93,13 @@ try{
   else await click(pc,'직접 입력')
   await pc.getByRole('heading',{name:'영수증 정보'}).waitFor({timeout:65000})
   await snapshot(pc,'05-amount')
+  const zoom=button(pc,'원본 확대')
+  await zoom.click()
+  await click(pc,'확대')
+  await see(pc,'125%')
+  await click(pc,'회전')
+  await pc.keyboard.press('Escape')
+  assert.ok(await zoom.evaluate(el=>el===document.activeElement))
   const target={'거래처':'가상편의점','사업자등록번호':'123-45-67890','결제일':monthNow()+'-19','승인번호':'00001234',
     '총 결제금액':'16000','과세 공급가액':'10000','면세 금액':'5000','부가세':'1000'}
   let corrected=[]
@@ -121,6 +128,7 @@ try{
   await pc.context().clearCookies()
   await click(pc,'등록 완료')
   await see(pc,'다시 로그인')
+  await snapshot(pc,'06-renew')
   assert.equal(await button(pc,'등록 완료').count(),0)
   await field(pc,'기존 계정 접근 코드').fill(codes.employees['A-2002'])
   await click(pc,'이어서 작성')
@@ -296,6 +304,7 @@ try{
   await see(admin,'사원에게 보완을 요청했습니다.')
   await click(pc,'수정 저장')
   await button(pc,'최신 내역 다시 보기').waitFor()
+  await snapshot(pc,'16-conflict')
   assert.ok(await button(pc,'수정 저장').isDisabled())
   pc.once('dialog',d=>d.accept())
   await click(pc,'최신 내역 다시 보기')

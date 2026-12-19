@@ -3,29 +3,12 @@ import {type Evidence,won as validWon} from '../core/review'
 import {checked,reason,won} from './api'
 
 const glyphs={
-  receipt:'M5 3h14v18l-3.5-2-3.5 2-3.5-2L5 21ZM9 8h6M9 12h4',
-  employee:'M12 12a4 4 0 1 0 0-8 4 4 0 0 0 0 8Zm-8 9v-2c0-4 4-5 8-5s8 1 8 5v2',
-  admin:'M12 2 3 6v5c0 5 4 9 9 11 5-2 9-6 9-11V6ZM8 12l3 3 5-6',
-  next:'M5 12h14m-6-6 6 6-6 6',
-  back:'M19 12H5m6-6-6 6 6 6',
-  file:'M5 3h9l5 5v13H5ZM14 3v6h5M9 13h6M9 17h4',
-  upload:'M12 16V3m-5 5 5-5 5 5M4 15v5h16v-5',
-  download:'M12 3v13m-5-5 5 5 5-5M4 16v5h16v-5',
-  plus:'M4 12h16M12 4v16',close:'M6 6l12 12M18 6 6 18',check:'m5 12 4 4 10-10',
-  warning:'M12 4 2 21h20ZM12 10v5m0 3v.2',
-  logout:'M10 4H4v16h6M9 12h12m-5-5 5 5-5 5',
-  scan:'M3 8V3h5m8 0h5v5M3 16v5h5m8 0h5v-5M3 12h18M8 8h8M8 16h5',
-  empty:'M3 13l4-9h10l4 9v7H3Zm0 0h6l1 3h4l1-3h6',
-  list:'M4 6h1m4 0h11M4 12h1m4 0h11M4 18h1m4 0h11',
-  clock:'M12 3a9 9 0 1 1 0 18 9 9 0 1 1 0-18Zm0 5v5l3 2',
-  reset:'M3 11a9 9 0 1 1 3 8M3 4v7h7',
-  camera:'M3 7h4l2-3h6l2 3h4v13H3ZM16 13a4 4 0 1 1-8 0 4 4 0 0 1 8 0Z'
+  receipt:'receipt_long',employee:'person',admin:'verified_user',next:'arrow_forward',back:'arrow_back',file:'description',
+  upload:'upload',download:'download',plus:'add',close:'close',check:'check',warning:'warning',logout:'logout',
+  scan:'document_scanner',empty:'inbox',list:'list',clock:'schedule',reset:'refresh',camera:'photo_camera'
 }
 export function Icon({name,size=20}:{name:keyof typeof glyphs;size?:number}){
-  return <svg aria-hidden="true" width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round"><path d={glyphs[name]}/></svg>
-}
-export function Brand(){
-  return <div className="brand"><svg aria-hidden="true" width="38" height="38" viewBox="0 0 38 38"><rect width="38" height="38" rx="10" fill="#003B90"/><path fill="#fff" d="M10 7h18v24l-4.5-2.5L19 31l-4.5-2.5L10 31z"/><path fill="none" stroke="#003B90" strokeWidth="2.6" strokeLinejoin="round" strokeLinecap="round" d="m14 18 3.5 3.5 6.5-7"/></svg><span>후딱</span></div>
+  return <span className="material-symbols-outlined symbol" aria-hidden="true" style={{fontSize:size}} data-icon={glyphs[name]}/>
 }
 export function Alert({children,ok=false}:{children:ReactNode;ok?:boolean}){
   if(!children)return null
