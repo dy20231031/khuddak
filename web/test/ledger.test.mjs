@@ -127,3 +127,29 @@ test('동일한 비용행을 요구하는 서로 다른 원본과 불확실한 �
  assert.ok(out.every(r=>r.status==='확인 필요'))
  assert.equal(reconcile([{...bag,warning:'흐림'}],repeat,false)[0].status,'확인 필요')
 })
+
+test('한 영수증과 같은 날 두 승인분의 총액·부가세 합이 맞으면 단일 거래 수정을 권하지 않는다',()=>{
+ const ledger=[
+  {...cost,debit:12000},{...tax,sourceRow:5,debit:700,managementAmount2:7000},
+  {...cost,sourceRow:7,lineNo:'C-02',debit:3000},
+  {...tax,sourceRow:8,lineNo:'V-02',debit:300,managementAmount2:3000},
+ ]
+ const results=reconcile([scan],ledger)
+ assert.equal(results.length,1)
+ assert.equal(results[0].status,'확인 필요')
+ assert.equal(results[0].ambiguous,true)
+ assert.match(results[0].reasons.join(),/분할 결제/)
+ assert.deepEqual(results[0].recommendations,[])
+})
+
+test('같은 사업자번호의 OCR 상호 차이는 보류하고 독립적인 금액 차이만 권장한다',()=>{
+ const receipt={...scan,merchantName:'합성 지점',fingerprint:'photo'}
+ const [a]=reconcile([receipt],[cost,tax])
+ assert.equal(a.status,'확인 필요')
+ assert.ok(a.fields.some(f=>f.key==='merchantName' && f.equal===false))
+ assert.deepEqual(a.recommendations,[])
+ const [b]=reconcile([receipt],[cost,{...tax,managementAmount2:10100}])
+ assert.equal(b.status,'불일치')
+ assert.deepEqual(b.recommendations.map(f=>[f.key,f.delta]),[['taxableSupply',100]])
+ assert.equal(reconcile([{...receipt,corrected:true}],[cost,tax])[0].status,'불일치')
+})

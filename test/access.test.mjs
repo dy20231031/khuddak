@@ -215,3 +215,24 @@ test('OCR 공통 필드와 비활성 외부 연결은 0과 미인식, 원본 위
   await assert.rejects(ai.synthetic(new Uint8Array()),{status:403})
   assert.equal(calls,0)
 })
+
+test('평가 모드와 제출 모드 분리, 외부 합성 어댑터는 승인과 범위 모두 필요',async()=>{
+  const {recognition}=await import('../integration/recognition.ts')
+  let calls=0
+  const fixture=async()=>{calls++;return {total:16000,vat:1000,city:'서울시'}}
+  const config={KHUDDAK_EXTERNAL_SCOPE:'synthetic',KHUDDAK_EXTERNAL_APPROVED:'1'}
+  for(const env of [{...config,KHUDDAK_EXTERNAL_SCOPE:''},{...config,KHUDDAK_EXTERNAL_APPROVED:'0'},
+    {...config,KHUDDAK_PROFILE:'evaluation'},{...config,KHUDDAK_FINAL_EVALUATION:'1'}]){
+    await assert.rejects(recognition(env,fixture).synthetic(new Uint8Array()),{status:403})
+  }
+  assert.equal(calls,0)
+  const row=await recognition(config,fixture).synthetic(new Uint8Array([1]))
+  assert.deepEqual([row.provider,row.expenseAmount,row.city],['EXTERNAL_API',15000,'서울시'])
+  assert.equal(calls,1)
+  for(const profile of ['local','submission']){
+    const api=recognition({...local,KHUDDAK_PROFILE:profile},undefined,async()=>{calls++;return example()})
+    assert.equal(api.describe().enabled,false)
+    await assert.rejects(api.check(request),{status:403})
+  }
+  assert.equal(calls,1)
+})

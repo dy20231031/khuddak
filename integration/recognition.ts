@@ -1,4 +1,4 @@
-
+import {provider} from './provider.ts'
 import {ValidationError} from '../server/src/domain.ts'
 
 export type Provider = 'LOCAL_OCR' | 'EXTERNAL_API' | 'COMPANY_LLM'
@@ -25,10 +25,13 @@ export function observation(provider:Provider, data:Fields) {
 }
 
 // Optional connector only for explicitly approved synthetic data. No network default or retry.
-export function recognition(env:NodeJS.ProcessEnv,external?:(image:Uint8Array)=>Promise<Fields>){
+export function recognition(env:NodeJS.ProcessEnv,external?:(image:Uint8Array)=>Promise<Fields>, send?:typeof fetch){
+  const onsite=provider({env,send})
   const externalEnabled=!!external && env.KHUDDAK_EXTERNAL_SCOPE==='synthetic' &&
-    env.KHUDDAK_EXTERNAL_APPROVED==='1' && env.KHUDDAK_PROFILE!=='evaluation'
+    env.KHUDDAK_EXTERNAL_APPROVED==='1' && env.KHUDDAK_PROFILE!=='evaluation' && env.KHUDDAK_FINAL_EVALUATION!=='1'
   return {
+    describe:()=>({...onsite.describe(),externalEnabled}),
+    check:onsite.check,
     local:(data:Fields)=>observation('LOCAL_OCR',data),
     externalEnabled,
     async synthetic(image:Uint8Array) {

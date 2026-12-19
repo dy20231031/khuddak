@@ -12,8 +12,7 @@ const venv = join(root,'.venv',windows?'Scripts/python.exe':'bin/python')
 const formats = new Set(['pdf','pptx','xlsx','png','jpeg','jpg','webp'])
 const limit = 40*1024*1024
 
-export function visionEndpoint(env:NodeJS.ProcessEnv=process.env) {
-  const adapter=recognition(env)
+export function visionEndpoint(env:NodeJS.ProcessEnv=process.env,adapter=recognition(env)) {
   let busy=false
   return async function vision(req:IncomingMessage,res:ServerResponse,format:string) {
     if(!formats.has(format)) throw new ValidationError(415,'FORMAT','지원하지 않는 문서 형식입니다.')

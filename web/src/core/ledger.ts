@@ -205,6 +205,22 @@ function candidate(s:Scan,r:Transaction) {
   return {row:r,score,signs,strong,firm,merchant}
 }
 
+// A receipt can span several authorizations. Two partial payments with matching identities
+// are evidence for manual review, never a reason to overwrite either payment with the total.
+function possibleSplit(s:Scan, ranked:ReturnType<typeof candidate>[]) {
+  if (!s.voucherNo || !s.paidOn || won(s.total)===null || won(s.vat)===null) return []
+  const related=ranked.filter(c=>c.row.paidOn===s.paidOn && (c.firm || c.merchant===2) &&
+    c.row.total!==null && c.row.total>0 && c.row.total<s.total! && c.row.vat!==null)
+  const hits=new Set<typeof related[number]>()
+  for(let i=0;i<related.length;i++) for(let j=i+1;j<related.length;j++) {
+    const a=related[i].row, b=related[j].row
+    if(a.total! + b.total! === s.total && a.vat! + b.vat! === s.vat) {
+      hits.add(related[i]);hits.add(related[j])
+    }
+  }
+  return [...hits]
+}
+
 export function reconcile(scans:Scan[], ledger:Line[], coverage=true) {
   const tx=transactions(ledger,scans)
   const vouchers=new Set(scans.map(s=>s.voucherNo).filter(Boolean))
@@ -217,6 +233,12 @@ export function reconcile(scans:Scan[], ledger:Line[], coverage=true) {
       .map(r=>candidate(s,r)).filter(c=>c.score>=4||c.row.id===s.selectedId).sort((a,b)=>b.score-a.score)
     const top=ranked[0]
     const selected=ranked.find(c=>c.row.id===s.selectedId)
+    const split=selected?[]:possibleSplit(s,ranked)
+    if(split.length) {
+      const alternatives=[...new Set([...split,...ranked.filter(c=>c.strong&&c.row.total===s.total)])]
+      for(const c of alternatives) considered.add(c.row.id)
+      return {s,pick:null,candidates:alternatives.slice(0,4),ambiguous:true}
+    }
     const plausible=selected?[selected]:ranked.filter(c=>c.strong && top.score-c.score<3)
     for(const c of plausible) considered.add(c.row.id)
     const pick=selected??(top?.strong && plausible.length===1 ? top : null)
@@ -225,7 +247,12 @@ export function reconcile(scans:Scan[], ledger:Line[], coverage=true) {
   })
   function assess(s:Scan|null, row:Transaction|null, candidates:ReturnType<typeof candidate>[], ambiguous=false) {
     const fields=fieldsFor(s,row)
-    const changes=fields.filter(f=>f.equal===false)
+    // A printed store/branch name can differ from the legal merchant registered in ERP.
+    // Keep the discrepancy visible but don't recommend overwriting a name based on OCR alone.
+    const unverifiedName=!!(s && row && s.fingerprint && !s.corrected &&
+      biz(s.businessNo) && biz(s.businessNo)===biz(row.businessNo) &&
+      s.paidOn && s.paidOn===row.paidOn && fields.some(f=>f.key==='merchantName' && f.equal===false))
+    const changes=fields.filter(f=>f.equal===false && !(unverifiedName && f.key==='merchantName'))
     const reasons:string[]=[]
     const missing=fields.filter(f=>f.equal===null)
     const conflict=s&&row&&biz(s.businessNo)&&biz(row.businessNo)&&biz(s.businessNo)!==biz(row.businessNo)
@@ -241,7 +268,8 @@ export function reconcile(scans:Scan[], ledger:Line[], coverage=true) {
       if(row?.uncertain) reasons.push('비용과 부가세 행의 연결 근거가 부족합니다.')
       if(row && !row.tax) reasons.push('부가세 행이 없습니다. 비용만 있는 거래인지 확인하세요.')
     }
-    const uncertain=!!reasons.length
+    const uncertain=!!reasons.length || (unverifiedName && !changes.length)
+    if(unverifiedName) reasons.push('사업자번호는 같지만 판독 상호가 다릅니다. 원본의 지점명과 전표의 등록 상호를 확인하세요.')
     const status:Status=uncertain?'확인 필요':changes.length?'불일치':missing.length?'확인 필요':'일치'
     if(s && row && missing.length) reasons.push(missing.map(f=>compareLabels[f.key]).join(', ')+' 값을 확인하세요.')
     if(status==='불일치') reasons.push(changes.map(f=>compareLabels[f.key]).join(', ')+' 값이 다릅니다.')
