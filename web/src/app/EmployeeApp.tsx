@@ -1,20 +1,33 @@
 import {useEffect,useRef,useState} from 'react'
 import {CaptureScreen,EmployeeHome,ReceiptCard,type EmployeeReceipt} from '../ui'
-import {api,ApiError,demoPhoto,monthNow,post,readPhoto,reason,recognize,won,stateName,
+import {api,ApiError,demoPhoto,monthNow,post,readPhoto,reason,recognize,won,stateNames,
   type Account,type Draft,type Employee,type Project,type Receipt,type Settings} from './api'
 import {Alert,Exports,Flag,Icon,InfoFields,Month,unbalanced,useObjectURL} from './common'
 import type {Scan} from '../core/ledger'
 import {WorkflowLog} from './WorkflowLog'
 import {OriginalViewer} from './OriginalViewer'
+import './employee-month.css'
 
 type Stage='home'|'history'|'photo'|'amount'|'usage'
 const blank=(employeeNo:string):Draft=>({employeeNo,merchantName:'',businessNo:null,paidOn:null,approvalNo:null,
   total:null,taxableSupply:null,exempt:null,vat:null,projectId:null,purposeAccount:null,purposeSubAccount:null,companions:[]})
 const needsCheck=(r:Receipt)=>r.workflow?.state==='returned'||r.workflow?.state!=='approved'&&
   (r.vat===null||r.total===null||r.taxableSupply===null||!r.approvalNo||!r.purposeAccount||!r.projectId||unbalanced(r))
+const filters={all:'전체 상태',returned:stateNames.returned,check:'확인 필요',submitted:stateNames.submitted,approved:stateNames.approved} as const
+type Filter=keyof typeof filters
+const statusOf=(r:Receipt)=>r.workflow?.state==='returned'?'returned':needsCheck(r)?'check':r.workflow?.state??'submitted'
+const returnedFirst=(a:Receipt,b:Receipt)=>Number(b.workflow?.state==='returned')-Number(a.workflow?.state==='returned')
 const card=(r:Receipt):EmployeeReceipt=>({id:r.id,merchant:r.merchantName,paidOn:r.paidOn,total:r.total,
-  reason:r.workflow?.reason,
-  status:r.workflow?.state==='returned'?'보완 요청':needsCheck(r)?'확인 필요':stateName(r)})
+  reason:r.workflow?.state==='returned'?r.workflow.reason:null,status:filters[statusOf(r)]})
+function monthlySum(rows:Receipt[],field:'total'|'expenseAmount'){
+  let sum=0,missing=0
+  for(const row of rows){
+    const value=row[field]
+    if(value==null)missing++
+    else sum+=value
+  }
+  return {amount:missing>0&&missing===rows.length?null:sum,missing}
+}
 function toDraft(r:Receipt){
   const result=blank(r.employeeNo)
   for(const field of Object.keys(result) as (keyof Draft)[])Object.assign(result,{[field]:r[field]})
@@ -29,6 +42,8 @@ export function EmployeeApp({user,settings}:{user:Employee;settings:Settings}){
   const [error,setError]=useState('')
   const [notice,inform]=useState('')
   const [query,search]=useState('')
+  const [filter,filterBy]=useState<Filter>('all')
+  const [loadError,failList]=useState('')
   const [people,setPeople]=useState<Employee[]>([])
   const [accounts,setAccounts]=useState<Account[]>([])
   const [live,setLive]=useState(settings.organization==='erp')
@@ -50,15 +65,19 @@ export function EmployeeApp({user,settings}:{user:Employee;settings:Settings}){
   const camera=useRef<HTMLInputElement>(null),picker=useRef<HTMLInputElement>(null)
   const controller=useRef<AbortController|null>(null)
   const locked=useRef(false),key=useRef(crypto.randomUUID())
+  const photoReturn=useRef<{stage:'amount'|'usage';file?:File;origin:string;approval:boolean;key:typeof key.current}|null>(null)
+  const selection=useRef(0)
+  const [preparing,prepare]=useState(false)
   const image=useObjectURL(file)
   const preview=image||editing?.image?.url
   const approved=editing?.workflow?.state==='approved'
   const returned=editing?.workflow?.state==='returned'
   const version=editing?.workflow?.version
   const versionHeaders:Record<string,string>=version?{'X-Receipt-Version':String(version)}:{}
-  const pending=rows.filter(needsCheck).sort((a,b)=>Number(b.workflow?.state==='returned')-Number(a.workflow?.state==='returned'))
-  const total=rows.reduce((n,r)=>n+(r.total??0),0)
-  const missing=rows.filter(r=>r.total===null).length
+  const pending=rows.filter(needsCheck).sort(returnedFirst)
+  const requests=pending.filter(r=>r.workflow?.state==='returned').length
+  const payment=monthlySum(rows,'total'),expense=monthlySum(rows,'expenseAmount')
+  const placeholder=loading?'…':loadError?'—':''
   const selectedAccount=accounts.find(a=>a.account===draft.purposeAccount)
   const available=people.filter(p=>p.employeeNo!==user.employeeNo&&!draft.companions.some(c=>c.type==='internal'&&c.employeeNo===p.employeeNo)&&
     (p.employeeNo+p.name+p.department).toLowerCase().replace(/[\s-]/g,'').includes(personQuery.toLowerCase().replace(/[\s-]/g,'')))
@@ -66,9 +85,9 @@ export function EmployeeApp({user,settings}:{user:Employee;settings:Settings}){
     &&r.paidOn===draft.paidOn&&r.businessNo?.replace(/\D/g,'')===draft.businessNo?.replace(/\D/g,''))
   useEffect(()=>{
     let active=true
-    setLoading(true)
+    setLoading(true);failList('')
     api<{items:Receipt[]}>('/receipts?month='+month).then(r=>{if(active)setRows(r.items)})
-      .catch(e=>{if(active){setRows([]);setError(reason(e))}}).finally(()=>{if(active)setLoading(false)})
+      .catch(e=>{if(active){setRows([]);failList(reason(e))}}).finally(()=>{if(active)setLoading(false)})
     return ()=>{active=false}
   },[month,refresh])
   useEffect(()=>{
@@ -77,7 +96,7 @@ export function EmployeeApp({user,settings}:{user:Employee;settings:Settings}){
     const refreshList=()=>{
       if(document.hidden)return
       api<{items:Receipt[]}>('/receipts?month='+month)
-        .then(r=>{if(active)setRows(r.items)})
+        .then(r=>{if(active){setRows(r.items);failList('')}})
         .catch(()=>{})
     }
     const timer=window.setInterval(refreshList,12000)
@@ -114,16 +133,36 @@ export function EmployeeApp({user,settings}:{user:Employee;settings:Settings}){
     }catch(e){setProjects([]);setProjectMessage(reason(e))}finally{setSearching(false)}
   }
   function go(to:Stage){
+    if(to!=='photo'){selection.current++;prepare(false);photoReturn.current=null}
     setStage(to);setError('');inform('');setRemove(false)
     document.querySelector('.workspace')?.scrollTo({top:0})
     window.scrollTo({top:0})
   }
   function reset(r?:Receipt){
+    selection.current++;prepare(false);photoReturn.current=null
     controller.current?.abort();controller.current=null;edit(r);setReading(false);setFile(undefined);setOrigin('')
     setDraft(r?toDraft(r):blank(user.employeeNo));setExternal('');findPeople('');approve(false);setConflict(false)
     key.current=crypto.randomUUID()
   }
   function start(){reset();go('photo')}
+  function changePhoto(){
+    if(working||reading||editing||(stage!=='amount'&&stage!=='usage'))return
+    photoReturn.current={stage,file,origin,approval,key:key.current}
+    go('photo')
+  }
+  function leavePhoto(){
+    const previous=photoReturn.current
+    if(!previous){reset();go('home');return}
+    controller.current?.abort();controller.current=null;setReading(false)
+    setFile(previous.file);setOrigin(previous.origin);approve(previous.approval);key.current=previous.key
+    go(previous.stage)
+  }
+  function clearFilters(){search('');filterBy('all')}
+  function changeMonth(value:string){
+    if(value===month)return
+    setRows([]);setLoading(true);failList('');clearFilters()
+    setMonth(value);inform('');setError('')
+  }
   function select(id:string){
     const row=rows.find(r=>r.id===id)
     if(row){reset(row);go('amount')}
@@ -131,14 +170,17 @@ export function EmployeeApp({user,settings}:{user:Employee;settings:Settings}){
   function patch(data:Partial<Draft>){
     setDraft(d=>({...d,...data}));key.current=crypto.randomUUID();setError('');approve(false)
   }
-  async function choose(photo?:File){
-    if(!photo)return
+  async function choose(photo:File|Promise<File>){
+    const request=++selection.current
+    prepare(true)
     try{
       setError('')
-      const next=await readPhoto(photo)
+      const next=await readPhoto(await photo)
+      if(selection.current!==request)return
       controller.current?.abort()
       setFile(next);setOrigin('');approve(false);key.current=crypto.randomUUID()
-    }catch(e){setError(reason(e))}
+    }catch(e){if(selection.current===request)setError(reason(e))}
+    finally{if(selection.current===request)prepare(false)}
   }
   async function analyze(retry=false){
     if(!file||reading)return
@@ -215,7 +257,7 @@ export function EmployeeApp({user,settings}:{user:Employee;settings:Settings}){
         await api('/receipts',{method:'POST',headers:{'Idempotency-Key':key.current},body:form})
       }
       const message=returned?'보완한 영수증을 다시 제출했습니다.':editing?'변경한 내역을 저장했습니다.':'영수증을 등록했습니다.'
-      setMonth(draft.paidOn!.slice(0,7));search('');reload(x=>x+1)
+      setMonth(draft.paidOn!.slice(0,7));clearFilters();setLoading(true);reload(x=>x+1)
       reset();go('history');inform(message)
     }catch(e){failedChange(e)}finally{locked.current=false;setWorking(false)}
   }
@@ -227,7 +269,10 @@ export function EmployeeApp({user,settings}:{user:Employee;settings:Settings}){
       reset();go('history');inform('영수증과 첨부 사진을 삭제했습니다.');reload(x=>x+1)
     }catch(e){failedChange(e)}finally{locked.current=false;setWorking(false)}
   }
-  const list=rows.filter(r=>(r.merchantName+' '+r.approvalNo+' '+r.paidOn).toLowerCase().includes(query.toLowerCase()))
+  const term=query.trim().toLowerCase()
+  const filtered=filter!=='all'||!!term
+  const list=rows.filter(r=>(filter==='all'||filter===statusOf(r))&&
+    [r.merchantName,r.approvalNo,r.paidOn,r.workflow?.reason].join(' ').toLowerCase().includes(term)).sort(returnedFirst)
   const fileInput=(mobile:boolean)=><input type="file" hidden ref={mobile?camera:picker}
     accept="image/jpeg,image/png,image/webp" capture={mobile?'environment':undefined}
     aria-label={mobile?'카메라로 촬영':'영수증 사진 첨부'}
@@ -240,42 +285,57 @@ export function EmployeeApp({user,settings}:{user:Employee;settings:Settings}){
     <CaptureScreen preview={image?<img src={image} alt="첨부 영수증 미리보기"/>:<div className="shoot-tip">
       <Icon name="scan" size={54}/><span>한 장씩, 네 모서리가 보이게</span>
       <button type="button" onClick={()=>picker.current?.click()}><Icon name="upload"/>사진 파일 선택</button>
-    </div>} onBack={()=>{reset();go('home')}} onShoot={()=>camera.current?.click()}
-    onConfirm={file?()=>void analyze():undefined} busy={reading} error={error}/>
+    </div>} onBack={leavePhoto} onShoot={()=>camera.current?.click()}
+    onConfirm={file?()=>void analyze(!!photoReturn.current):undefined} busy={reading||preparing} error={error}/>
+    {photoReturn.current&&<p className="hint">기존 입력은 유지하고 빈칸만 인식합니다. 이전을 누르면 사진 변경을 취소합니다.</p>}
     <div className="capture-options actions">
-      <button className="btn" disabled={reading} onClick={()=>picker.current?.click()}>{file?'다른 사진 선택':'앨범에서 선택'}</button>
-      <button className="btn" onClick={manual}>{reading?'인식 중단 후 직접 입력':'직접 입력'}</button>
-      {!file&&<button className="link" onClick={async()=>choose(await demoPhoto())}>합성 사진 체험</button>}
+      <button className="btn" disabled={reading||preparing} onClick={()=>picker.current?.click()}>{file?'다른 사진 선택':'앨범에서 선택'}</button>
+      <button className="btn" disabled={preparing} onClick={manual}>{reading?'인식 중단 후 직접 입력':'직접 입력'}</button>
+      {!file&&<button className="link" disabled={preparing} onClick={()=>void choose(demoPhoto())}>합성 사진 체험</button>}
     </div>
   </div>
 
   if(stage==='home'||stage==='history')return <>
-    <Alert>{error}</Alert><Alert ok>{notice}</Alert>
-    {stage==='home'&&<div className="phone-home">
+    <Alert>{error||loadError}</Alert><Alert ok>{notice}</Alert>
+    {stage==='home'&&<div className="phone-home employee-home">
       {fileInput(false)}
-      <EmployeeHome month={{label:month.replace('-', '년 ')+'월',count:rows.length,total:missing?null:total}}
-        pending={pending.map(card)} onSelect={select} onHistory={()=>go('history')} onCapture={start}
+      <EmployeeHome month={{label:month.replace('-', '년 ')+'월',count:rows.length,placeholder,
+          total:payment.amount,missingTotal:payment.missing,expense:expense.amount,missingExpense:expense.missing}}
+        pending={pending.map(card)} onSelect={select} onHistory={()=>{clearFilters();go('history')}} onCapture={start}
         onAlbum={()=>picker.current?.click()} onManual={()=>{reset();manual()}}/>
     </div>}
-    <div className={stage==='home'?'desktop-home':''}>
+    <div className={stage==='home'?'desktop-home employee-month':'employee-month'}>
       <div className="headline"><div><h1>내 영수증</h1><p>{user.name} · {user.department}</p></div>
-        <div className="actions"><Month month={month} set={m=>{setMonth(m);inform('');setError('')}}/>
+        <div className="actions"><Month month={month} set={changeMonth}/>
           <button className="btn" onClick={()=>{reset();manual()}}>직접 입력</button>
           <button className="btn primary" onClick={start}><Icon name="plus"/>영수증 등록</button></div></div>
-      <section className="metrics panel">
-        <div><small>등록 건수</small><strong>{loading?'…':rows.length+'건'}</strong></div>
-        <div><small>결제 합계{missing?' · 미확인 '+missing+'건 제외':''}</small><strong>{loading?'…':won(missing>0&&missing===rows.length?null:total)}</strong></div>
-        <div><small>확인할 영수증</small><strong>{loading?'…':pending.length+'건'}</strong></div>
+      <section className="metrics panel" aria-label="월 전체 합계" aria-busy={loading}>
+        <div><small>등록 건수</small><strong>{placeholder||rows.length+'건'}</strong></div>
+        <div><small>결제 합계</small><strong>{placeholder||won(payment.amount)}</strong>
+          {!placeholder&&payment.missing>0&&<small className="employee-missing">미확인 {payment.missing}건 제외</small>}</div>
+        <div><small>비용처리 합계</small><strong>{placeholder||won(expense.amount)}</strong>
+          {!placeholder&&expense.missing>0&&<small className="employee-missing">미확인 {expense.missing}건 제외</small>}</div>
+        <div><small>확인할 영수증</small><strong>{placeholder||pending.length+'건'}</strong>
+          {!placeholder&&requests>0&&<button className="employee-returns" onClick={()=>{search('');filterBy('returned')}}>
+            보완 요청 {requests}건 보기<Icon name="next" size={16}/></button>}</div>
       </section>
       <section className="panel block">
         <div className="section-title"><h2>월별 사용 내역</h2><Exports month={month}/></div>
-        <div className="list-tools"><input aria-label="내역 검색" type="search" placeholder="거래처, 승인번호, 결제일로 검색" value={query} onChange={e=>search(e.target.value)}/>
+        <div className="employee-filters">
+          <input aria-label="내역 검색" type="search" placeholder="거래처, 승인번호, 결제일, 보완 사유" value={query} onChange={e=>search(e.target.value)}/>
+          <select aria-label="내역 상태" value={filter} onChange={e=>filterBy(e.target.value as Filter)}>
+            {Object.entries(filters).map(([value,label])=><option key={value} value={value}>{label}</option>)}
+          </select>
           <button className="link" onClick={()=>{setError('');reload(i=>i+1)}}><Icon name="reset"/>다시 조회</button></div>
-        {loading?<p role="status">불러오는 중…</p>:!list.length?<div className="empty">
+        {!placeholder&&filtered&&<div className="employee-scope">
+          <p role="status">목록 {list.length}건 · 월 합계와 엑셀은 전체 {rows.length}건 기준입니다.</p>
+          <button className="link" onClick={clearFilters}>필터 초기화</button></div>}
+        {loading?<p role="status">불러오는 중…</p>:loadError?<p>월별 내역을 불러오지 못했습니다. 다시 조회해 주세요.</p>:!list.length?<div className="empty">
           <Icon name="empty" size={40}/><b>{rows.length?'검색 결과가 없습니다.':'이달에 등록된 영수증이 없습니다.'}</b>
           {!rows.length&&<button className="btn" onClick={start}><Icon name="camera"/>촬영 또는 파일 첨부</button>}</div>:<>
           <div className="wide-table"><table><thead><tr><th>결제일</th><th>거래처</th><th>승인번호</th><th className="num">총액</th><th className="num">부가세</th><th className="num">비용처리 금액</th><th>상태</th><th>상세</th></tr></thead>
-            <tbody>{list.map(r=><tr key={r.id}><td>{r.paidOn}</td><td><button className="link" onClick={()=>select(r.id)}>{r.merchantName}</button></td><td>{r.approvalNo??'미확인'}</td>
+            <tbody>{list.map(r=><tr key={r.id}><td>{r.paidOn}</td><td><button className="link" onClick={()=>select(r.id)}>{r.merchantName}</button>
+              {r.workflow?.state==='returned'&&<small className="employee-reason">보완 사유 · {r.workflow.reason}</small>}</td><td>{r.approvalNo??'미확인'}</td>
               <td className="num">{won(r.total)}</td><td className="num">{won(r.vat)}</td><td className="num">{won(r.expenseAmount)}</td><td><Flag value={card(r).status}/></td>
               <td><button className="link" onClick={()=>select(r.id)}>{r.workflow?.state==='approved'?'보기':r.workflow?.state==='returned'?'보완':'수정'}</button></td></tr>)}</tbody></table></div>
           <div className="kd-mobile small-list">{list.map(r=><ReceiptCard key={r.id} receipt={card(r)} onSelect={select}/>)}</div>
@@ -287,7 +347,7 @@ export function EmployeeApp({user,settings}:{user:Employee;settings:Settings}){
 
   return <div className="entry">
     <div className="headline"><div>
-      <button disabled={working||reading} className="link back" onClick={()=>stage==='usage'?go('amount'):go(editing?'history':'photo')}><Icon name="back"/>이전</button>
+      <button disabled={working||reading} className="link back" onClick={()=>stage==='usage'?go('amount'):editing?go('history'):changePhoto()}><Icon name="back"/>이전</button>
       <h1>{approved?'승인된 영수증':returned?'영수증 보완':editing?'영수증 수정':'영수증 등록'}</h1></div>
       <button disabled={working||reading} className="btn" onClick={()=>{if(editing||!draft.merchantName||confirm('입력 내용을 지우고 내역으로 돌아갈까요?')){reset();go('history')}}}>내역으로</button>
     </div>
@@ -295,7 +355,7 @@ export function EmployeeApp({user,settings}:{user:Employee;settings:Settings}){
       <aside className="panel original">
         <div className="section-title"><h2>첨부 사진</h2>{origin&&<Flag value={origin}/>}</div>
         {preview?<OriginalViewer src={preview} title="첨부 영수증" thumbnail="영수증 원본"/>:<div className="empty"><Icon name="file" size={36}/><span>첨부된 사진이 없습니다.</span></div>}
-        {!editing&&<button className="btn" disabled={reading} onClick={()=>go('photo')}><Icon name="upload"/>{file?'사진 변경':'사진 첨부'}</button>}
+        {!editing&&<button className="btn" disabled={reading||working} onClick={changePhoto}><Icon name="upload"/>{file?'사진 변경':'사진 첨부'}</button>}
         {file&&!editing&&stage==='amount'&&origin==='직접 입력'&&<button type="button" className="btn" disabled={reading||working}
           onClick={()=>void analyze(true)}>{reading?'인식 중…':'빈칸만 로컬 OCR 재시도'}</button>}
         <div className="identity"><b>{user.name}</b><small>{user.department} · {user.employeeNo}</small></div>

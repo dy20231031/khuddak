@@ -131,11 +131,12 @@ export function erpCatalog(base:LookupCatalog,env:NodeJS.ProcessEnv,send:typeof 
       return match.length===1?base.confirmedExpenseCategory?.(match[0].account)??null:null
     },
   }
-  async function connect(input:Row,authorize:()=>void){
+  async function connect(input:Row,authorize:()=>void,verifyOnly=false){
     if(busy)throw new ValidationError(409,'BUSY','ERP 연결을 확인하고 있습니다.')
     const baseUrl=origin(env.KHUDDAK_ERP_BASE_URL||input.address,env.KHUDDAK_ERP_BASE_URL)
     const apiKey=secret(input.key)
     const query=typeof input.query==='string'&&input.query.trim()?input.query.trim():'테스트'
+    if(query.includes(apiKey))throw new ValidationError(422,'QUERY','검색어에서 키 값을 지워 주세요.')
     if([...query].length<2||[...query].length>50)throw new ValidationError(422,'QUERY','검색어를 2~50자로 입력하세요.')
     const statuses=new Map<string,number>()
     const api=createCatalogTransport({baseUrl,apiKey,send:async(url,init)=>{
@@ -167,9 +168,11 @@ export function erpCatalog(base:LookupCatalog,env:NodeJS.ProcessEnv,send:typeof 
       ])
       authorize()
       const report={organization,projects:projectCheck,accounts:accountCheck}
-      if(!staff||!found||!categories)return {report,applied:false}
+      // A probe never replaces an active catalog or retains its candidate credentials.
+      if(verifyOnly||!staff||!found||!categories)
+        return {report,applied:false,verified:!!(staff&&found&&categories)}
       active={staff,api,accounts:categories,projects:new Map(found.filter(p=>p.active).map(p=>[p.id,p])),report}
-      return {report,applied:true}
+      return {report,applied:true,verified:true}
     }finally{busy=false}
   }
   async function search(query:string,authorize:()=>void){

@@ -31,7 +31,9 @@ export function createService(options:{dataDir:string;lookup?:LookupCatalog;code
   const reviews=confirmations(dataDir)
   const ai=recognition(env,undefined,options.send)
   const models=modelSettings(env,options.send,ai)
-  const connections=()=>({erp:erp.describe(),ai:models.describe(),locked:env.KHUDDAK_PROFILE==='submission'})
+  const submission=env.KHUDDAK_PROFILE==='submission'
+  const locked=submission||env.KHUDDAK_ADMIN_CONNECTIONS!=='1'
+  const connections=()=>({erp:erp.describe(),ai:models.describe(),locked,submission})
   const vision=visionEndpoint(env,ai)
   const assets=options.assets??join(root,'web','dist')
   const app=createApp({dataDir,lookup,scope:auth.scope,extension:async(req,res,url,store)=>{
@@ -73,11 +75,11 @@ export function createService(options:{dataDir:string;lookup?:LookupCatalog;code
       admin()
       if(req.method==='GET')return reply(res,connections())
       if(req.method!=='POST')throw new ValidationError(405,'METHOD','지원하지 않는 요청입니다.')
-      if(env.KHUDDAK_PROFILE==='submission')throw new ValidationError(403,'PROFILE','제출 서버에서는 연결할 수 없습니다.')
+      if(locked)throw new ValidationError(403,'PROFILE','이 실행 환경에서는 연결 설정을 변경할 수 없습니다.')
       const body=await jsonBody(req,4096)
       admin()
-      if(body.action==='connect'){
-        const check=await erp.connect(body,admin)
+      if(body.action==='connect'||body.action==='verify'){
+        const check=await erp.connect(body,admin,body.action==='verify')
         return reply(res,{...connections(),check})
       }
       if(body.action==='disconnect')erp.clear()

@@ -7,7 +7,7 @@ const labels={organization:'조직도',projects:'프로젝트 검색',accounts:'
 const names={none:'로컬 OCR만 사용',ollama:'내 PC의 Ollama',openai:'개인 OpenAI API',deepseek:'개인 DeepSeek API',onsite:'사내 LLM'}
 export type Engine=keyof typeof names
 type Report=Record<keyof typeof labels,{ok:boolean;ms:number;http?:number;count?:number;message?:string}>
-type View={locked:boolean;erp:{enabled:boolean;preset:boolean;report?:Report};ai:{kind:Engine;model:string|null;local:boolean;onsiteReady:boolean};check?:{report:Report;applied:boolean}}
+type View={locked:boolean;submission:boolean;erp:{enabled:boolean;preset:boolean;report?:Report};ai:{kind:Engine;model:string|null;local:boolean;onsiteReady:boolean};check?:{report:Report;applied:boolean;verified:boolean}}
 const route='/admin/connections'
 const password={type:'password',autoComplete:'new-password',autoCapitalize:'none',spellCheck:false,maxLength:1024} as const
 export function Connections({changed}:{changed:(kind:Engine)=>void}){
@@ -38,9 +38,9 @@ export function Connections({changed}:{changed:(kind:Engine)=>void}){
     window.addEventListener('pagehide',wipe)
     return ()=>{valid=false;window.removeEventListener('khuddak:expired',wipe);window.removeEventListener('pagehide',wipe)}
   },[retry])
-  async function send(action:'connect'|'disconnect'|'model',reset=false){
+  async function send(action:'verify'|'connect'|'disconnect'|'model',reset=false){
     if(busy)return
-    const body=action==='connect'?{action,address:address.current?.value.trim(),key:erpKey.current?.value,query:query.current?.value}
+    const body=action==='connect'||action==='verify'?{action,address:address.current?.value.trim(),key:erpKey.current?.value,query:query.current?.value}
       :action==='model'?reset?{action,kind:'none'}:{action,kind,model:model.trim(),key:aiKey.current?.value,approved:consent}:{action}
     if(action==='model'){if(aiKey.current)aiKey.current.value='';agree(false)}
     else if(erpKey.current)erpKey.current.value=''
@@ -49,7 +49,9 @@ export function Connections({changed}:{changed:(kind:Engine)=>void}){
       const next=await api<View>(route,{...post(body),signal:AbortSignal.timeout(96000)})
       changed(next.ai.kind);set(next)
       if(action==='model')select(next.ai.kind,next)
-      if(next.check&&!next.check.applied)fail('세 항목 중 일부를 확인하지 못해 이전 설정을 유지합니다. 아래 검사 결과를 확인하세요.')
+      if(action==='verify'&&next.check?.verified){
+        inform('세 항목의 응답을 확인했어요. 이번 키와 조회 결과는 보관하지 않고 기존 설정을 유지합니다.')
+      }else if(next.check&&!next.check.verified)fail('세 항목 중 일부를 확인하지 못해 이전 설정을 유지합니다. 아래 검사 결과를 확인하세요.')
       else inform(action==='disconnect'?'ERP 키를 지우고 합성 목록으로 전환했어요.':action==='connect'?'ERP를 연결했어요. 사원은 사용 정보 화면을 다시 열어 주세요.':
         next.ai.kind==='none'?'추가 모델을 해제했어요.':next.ai.kind==='onsite'?'사내 키를 적용했어요. 전표 대조에서 한 건씩 요청하세요.':'합성 예시에 응답한 모델을 적용했어요.')
     }catch(e){
@@ -57,7 +59,14 @@ export function Connections({changed}:{changed:(kind:Engine)=>void}){
     }finally{wait('')}
   }
   if(!state)return error?<div className="actions"><Alert>{error}</Alert><button className="btn" onClick={()=>reload(n=>n+1)}>다시 시도</button></div>:<p role="status">연결 설정을 불러오는 중입니다.</p>
-  if(state.locked)return <Alert>제출 서버는 합성 목록과 로컬 OCR만 사용합니다. 실제 키는 팀 노트북에서 설정하세요.</Alert>
+  if(state.submission)return <Alert>제출 서버는 합성 목록과 로컬 OCR만 사용합니다. 실제 키는 팀 노트북에서 설정하세요.</Alert>
+  if(state.locked)return <section className="panel block">
+    <h2>연결 설정이 꺼져 있어요</h2>
+    <p>기본 실행과 리허설에서는 외부 연결을 차단합니다. ERP를 검증할 때는 팀 노트북에서 전용 실행 파일을 열어 주세요.</p>
+    <code>deploy/erp-check.cmd</code>
+    <small>이미 웹을 빌드했다면 서버를 종료한 뒤 아래 명령으로 다시 시작할 수 있어요.</small>
+    <code>node integration/start.ts --connections</code>
+  </section>
   const {erp,ai}=state
   const report=state.check?.report??erp.report
   const paid=kind==='openai'||kind==='deepseek'
@@ -72,18 +81,19 @@ export function Connections({changed}:{changed:(kind:Engine)=>void}){
           {!erp.preset&&<label>ERP 기본 주소<input ref={address} type="url" autoComplete="off" placeholder="주최 측 HTTPS 주소 또는 문서 링크" maxLength={300}/></label>}
           <label>학생용 API 키<input {...password} ref={erpKey} placeholder={erp.enabled?'교체할 때 새 키 입력':'X-API-Key 값만 입력'}/></label>
           <label>프로젝트 확인용 검색어<input ref={query} defaultValue="테스트" autoComplete="off" maxLength={50}/></label>
-          <small>세 항목을 한 번씩 조회합니다. 검색 결과가 0건이어도 정상 응답이면 연결됩니다.</small>
+          <small>버튼을 누르면 세 항목을 한 번씩 조회합니다. ‘실서버 검증만’은 설정을 바꾸지 않습니다. 프로젝트 검색 결과는 0건이어도 정상입니다.</small>
           <div className="conn-list" aria-live="polite">
             {(Object.keys(labels) as (keyof typeof labels)[]).map(id=>{
               const item=report?.[id]
               return <div key={id}><span>{labels[id]}</span><span className="conn-result" data-ok={item?.ok}>
-                {busy==='connect'?'확인 중':!item?'검사 전':<>{item.ok?'정상 '+item.count+'건':item.message}
+                {busy==='connect'||busy==='verify'?'확인 중':!item?'검사 전':<>{item.ok?'정상 '+item.count+'건':item.message}
                   <small>{item.http?'HTTP '+item.http+' / ':''}{item.ms}ms</small></>}
               </span></div>
             })}
           </div>
           <div className="actions">
-            <button className="btn primary" onClick={()=>send('connect')}>{busy==='connect'?'연결 확인 중…':'연결 테스트 후 적용'}</button>
+            <button className="btn primary" onClick={()=>send('verify')}>{busy==='verify'?'검증 중…':'실서버 검증만'}</button>
+            <button className="btn" onClick={()=>send('connect')}>{busy==='connect'?'연결 확인 중…':'연결 테스트 후 적용'}</button>
             {erp.enabled&&<button className="btn danger" onClick={()=>send('disconnect')}>연결 해제</button>}
           </div>
         </fieldset>

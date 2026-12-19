@@ -26,7 +26,7 @@ async function setup(t,options={}){
     if(target.pathname==='/v1/chat/completions')return Response.json({choices:[{message:{content:'{"status":"balanced","inspect":[]}'}}]})
     throw new Error('Unexpected request')
   }
-  const env={KHUDDAK_PROFILE:'local',KHUDDAK_ERP_BASE_URL:company,...options.env}
+  const env={KHUDDAK_PROFILE:'local',KHUDDAK_ADMIN_CONNECTIONS:'1',KHUDDAK_ERP_BASE_URL:company,...options.env}
   let app,root
   async function start(){
     if(app)await app.close()
@@ -176,6 +176,33 @@ test('사내 LLM은 평가 설정을 요구하며 키 적용만으로 호출하�
 test('제출 환경에서는 실제 ERP, 개인 API, 사내 모델 연결을 차단한다',async t=>{
   const {admin,calls}=await setup(t,{env:{KHUDDAK_PROFILE:'submission'}})
   assert.equal((await admin()).data.locked,true)
-  for(const body of [connect,personal,{...personal,kind:'onsite'}])assert.equal((await admin(route,body)).status,403)
+  for(const body of [connect,{...connect,action:'verify'},personal,{...personal,kind:'onsite'}])assert.equal((await admin(route,body)).status,403)
   assert.equal(calls.length,0)
+})
+
+test('리허설 기본값에서 연결 설정 요청은 외부 호출 전에 차단된다',async t=>{
+  const {admin,calls}=await setup(t,{env:{KHUDDAK_ADMIN_CONNECTIONS:undefined}})
+  assert.equal((await admin()).data.locked,true)
+  for(const body of [connect,{...connect,action:'verify'},personal])assert.equal((await admin(route,body)).status,403)
+  assert.equal(calls.length,0)
+})
+test('실서버 검증만 누르면 실제 응답 본문과 키를 보관하지 않고 원래 목록을 유지한다',async t=>{
+  const {admin,employee,calls}=await setup(t)
+  const probe={action:'verify',key:privateKey}
+  assert.equal((await employee(route,probe)).status,403)
+  const {data}=await admin(route,probe)
+  assert.equal(data.check.verified,true)
+  assert.equal(data.check.applied,false)
+  assert.equal(data.erp.enabled,false)
+  assert.deepEqual(calls.map(c=>c.target.pathname).sort(),['/expense-categories','/org-chart','/projects/search'])
+  assert.ok(calls.every(c=>c.init.method==='GET'&&c.init.headers['X-API-Key']===privateKey))
+  assert.doesNotMatch(JSON.stringify(data),/가상 사원|파랑팀|교통|모의 프로젝트/)
+  assert.equal((await admin()).data.erp.report,undefined)
+  assert.equal((await employee('/settings')).data.organization,'synthetic')
+  assert.equal((await employee('/lookups/projects/search',{query:'모의'})).status,409)
+  assert.equal(calls.length,3)
+  await admin(route,connect)
+  assert.equal((await admin(route,probe)).data.erp.enabled,true)
+  await employee('/lookups/projects/search',{query:'모의'})
+  assert.equal(calls.at(-1).init.headers['X-API-Key'],student)
 })
