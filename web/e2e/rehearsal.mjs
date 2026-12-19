@@ -228,15 +228,18 @@ try{
   await login(second,'employee','A-2002')
   await see(second,'이달에 등록된 영수증이 없습니다.')
   for(const [client,store,number] of [[phone,'가상편의점','00001234'],[second,'가상서점','00005678']]){
-    await client.evaluate(()=>{window.receiptClicks=0
-      document.addEventListener('click',e=>{if(e.isTrusted)window.receiptClicks++},{capture:true})})
-    const started=performance.now()
     if(client===phone){
       await client.reload()
       await click(client,'직접 입력')
       await client.getByRole('heading',{name:'영수증 정보'}).waitFor()
       await click(client,'내역으로')
       await client.reload()
+      await button(client,'앨범에서 선택').waitFor()
+    }
+    await client.evaluate(()=>{window.receiptClicks=0
+      document.addEventListener('click',e=>{if(e.isTrusted)window.receiptClicks++},{capture:true})})
+    const started=performance.now()
+    if(client===phone){
       const pick=client.waitForEvent('filechooser')
       await click(client,'앨범에서 선택')
       await (await pick).setFiles({name:'album.png',mimeType:'image/png',buffer:sample})
@@ -253,8 +256,11 @@ try{
     await client.getByRole('checkbox').check()
     await click(client,'등록 완료')
     await see(client,'영수증을 등록했습니다.')
-    console.log(client===phone?'모바일 폭':'PC','합성 1건 등록 자동화',Math.round(performance.now()-started),'ms',
-      await client.evaluate(()=>window.receiptClicks),'click events (fill/selectOption 제외)')
+    const elapsed=Math.round(performance.now()-started)
+    const clicks=await client.evaluate(()=>window.receiptClicks)
+    assert.ok(Number.isInteger(clicks) && clicks>0,'등록 클릭 측정 누락')
+    console.log(client===phone?'모바일 폭':'PC','합성 1건 등록 자동화',elapsed,'ms',
+      clicks,'click events (fill/selectOption 제외)')
     await client.getByRole('button',{name:new RegExp(store)}).first().waitFor()
     assert.equal(await button(client,'사원 제출함').count(),0)
   }
