@@ -14,7 +14,7 @@ const dir=mkdtempSync(join(tmpdir(),'khuddak-resilience-'))
 const codes={admin:randomUUID(),employees:{'1001':randomUUID()}}
 const errors=[]
 let sent=0,browser,host
-const service=createService({dataDir:dir,codes,
+const service=createService({dataDir:dir,codes,assets:process.env.KHUDDAK_TEST_ASSETS,
   env:{KHUDDAK_LLM_PROVIDER:'off',KHUDDAK_FINAL_EVALUATION:'0'},
   send:async()=>{sent++;throw new Error('Provider calls are forbidden in this rehearsal')}
 })

@@ -14,7 +14,7 @@ const dir=mkdtempSync(join(tmpdir(),'khuddak-document-ui-'))
 const codes={admin:randomUUID(),employees:{}}
 const env={...process.env,KHUDDAK_LLM_PROVIDER:'off',KHUDDAK_FINAL_EVALUATION:'0'}
 let calls=0
-const server=createService({dataDir:dir,codes,env,send:async()=>{calls++;throw new Error('disabled')}})
+const server=createService({dataDir:dir,codes,env,assets:process.env.KHUDDAK_TEST_ASSETS,send:async()=>{calls++;throw new Error('disabled')}})
 const errors=[]
 let browser,p
 const click=async name=>p.getByRole('button',{name,exact:true}).click()

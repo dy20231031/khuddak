@@ -4,6 +4,7 @@ import {api,demoPhoto,monthNow,post,readPhoto,reason,recognize,won,stateName,
   type Account,type Draft,type Employee,type Project,type Receipt,type Settings} from './api'
 import {Alert,Exports,Flag,Icon,InfoFields,Month,unbalanced,useObjectURL} from './common'
 import type {Scan} from '../core/ledger'
+import {WorkflowLog} from './WorkflowLog'
 
 type Stage='home'|'history'|'photo'|'amount'|'usage'
 const blank=(employeeNo:string):Draft=>({employeeNo,merchantName:'',businessNo:null,paidOn:null,approvalNo:null,
@@ -244,6 +245,7 @@ export function EmployeeApp({user,settings}:{user:Employee;settings:Settings}){
       <section className="panel block">
         {returned&&<Alert>관리자 보완 요청 · {editing?.workflow?.reason}</Alert>}
         {approved&&<Alert ok>관리자가 승인했습니다. 금액과 사용 정보를 조회할 수 있습니다.</Alert>}
+        {editing&&<WorkflowLog receipt={editing}/>}
         <div className="section-title"><h2>{stage==='amount'?'영수증 정보':'사용 목적과 동반자'}</h2><small>{stage==='amount'?'1 / 2':'2 / 2'}</small></div>
         <Alert>{error}</Alert>
         {stage==='amount'?<>

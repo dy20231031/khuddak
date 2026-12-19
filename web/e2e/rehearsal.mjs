@@ -16,7 +16,7 @@ const capture=process.env.KHUDDAK_CAPTURES
 if(capture)mkdirSync(capture,{recursive:true})
 const env={...process.env,KHUDDAK_LLM_PROVIDER:'off',KHUDDAK_FINAL_EVALUATION:'0'}
 const codes={admin:randomUUID(),employees:{'1001':randomUUID(),'A-2002':randomUUID()}}
-const service=createService({dataDir:dir,codes,env})
+const service=createService({dataDir:dir,codes,env,assets:process.env.KHUDDAK_TEST_ASSETS})
 let browser
 const events=[]
 const began=performance.now()
@@ -262,6 +262,10 @@ try{
   await button(admin,'영수증 승인').waitFor()
   await click(admin,'영수증 승인')
   await see(admin,'영수증을 승인했습니다.')
+  await admin.getByText('제출·검수 이력',{exact:true}).click()
+  await admin.locator('.workflow-log li').nth(3).waitFor()
+  assert.deepEqual(await admin.locator('.workflow-log li b').allTextContents(),['제출 완료','보완 요청','보완 후 재제출','승인 완료'])
+  assert.equal(await admin.locator('.workflow-log p').innerText(),note)
   await snapshot(admin,'18-approved')
   await click(admin,'다시 조회')
   await field(admin,'승인 상태').selectOption('approved')
@@ -272,6 +276,9 @@ try{
   await click(pc,'다시 조회')
   await click(pc,'보기')
   await see(pc,'승인된 영수증')
+  await pc.getByText('제출·검수 이력',{exact:true}).click()
+  await pc.locator('.workflow-log li').nth(3).waitFor()
+  assert.equal(await pc.locator('.workflow-log p').innerText(),note)
   assert.ok(await field(pc,'총 결제금액').isDisabled())
   assert.equal(await button(pc,'삭제').count(),0)
   await click(pc,'사용 정보 보기')

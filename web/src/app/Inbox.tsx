@@ -1,6 +1,7 @@
 import {useEffect,useRef,useState} from 'react'
 import {api,post,reason,stateNames,stateName,won,type Account,type Project,type Receipt,type Workflow} from './api'
 import {Alert,Flag,Icon,Month} from './common'
+import {WorkflowLog} from './WorkflowLog'
 
 export function Inbox({month,setMonth}:{month:string;setMonth:(value:string)=>void}){
   const [records,setRecords]=useState<Receipt[]>([])
@@ -105,12 +106,12 @@ export function Inbox({month,setMonth}:{month:string;setMonth:(value:string)=>vo
           }}/></label>
           {version&&version!==row.workflow?.version&&<Alert>입력 중에 사원이 내역을 변경했습니다. 최신 금액과 사유를 다시 확인하세요.</Alert>}
           <div className="actions between">
-            <button className="btn" disabled={busy||!note.trim()} onClick={()=>act('return')}>보완 요청 보내기</button>
+            <button className="btn" disabled={busy||!note.trim()||!!version&&version!==row.workflow?.version} onClick={()=>act('return')}>보완 요청 보내기</button>
             {version&&version!==row.workflow?.version&&<button className="btn" onClick={()=>keep(row.workflow?.version)}>변경 내역 확인</button>}
             {state==='submitted'&&<button className="btn primary" disabled={busy||!!note.trim()} onClick={()=>act('approve')}><Icon name="check"/>영수증 승인</button>}
           </div>
         </>}
-        {row.workflow?.updatedAt&&<small>최종 변경 · {new Date(row.workflow.updatedAt).toLocaleString('ko-KR')}</small>}
+        <WorkflowLog receipt={row}/>
       </section>
     </div>}
   </section>
