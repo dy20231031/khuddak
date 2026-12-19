@@ -108,6 +108,14 @@ const FILLER_TOKENS = new Set([
   '부탁해',
   '부탁해요',
   '해줘',
+  '줘',
+  '주세요',
+  '돼',
+  '되나요',
+  '되지',
+  '됐어',
+  '되었어',
+  '됐나요',
   '해주세요',
   '해요',
   '할래',
@@ -200,6 +208,23 @@ export type ParsedPeriod = {
 }
 
 type MonthHit = { index: number; month: string }
+
+/** Bind a relative year before interpreting an otherwise bare month. */
+export function resolvePeriod(question: string, currentMonth: string): string | null {
+  const year = Number(currentMonth.slice(0, 4))
+  const offsets: Record<string, number> = { 재작년: -2, 작년: -1, 지난해: -1, 전년: -1, 올해: 0, 금년: 0, 내년: 1 }
+  const text = question.replace(/(재작년|작년|지난해|전년|올해|금년|내년)\s*(?=\d+\s*월)/g,
+    (_, token: string) => String(year + offsets[token]) + '년 ')
+  // Never let a malformed date or unsupported range silently fall back to this month.
+  for (const hit of text.matchAll(/(\d+)\s*월|\d{4}\s*[-./]\s*(\d+)/g)) {
+    if (!/^(?:0?[1-9]|1[0-2])$/.test(hit[1] ?? hit[2])) return null
+  }
+  if (/작년|지난해|전년|올해|금년|내년|\d+\s*년(?!\s*\d+\s*월)|\d+\s*월\s*\d+\s*일|\d{4}[-./]\d+[-./]\d+/.test(text)) return null
+  if (/(?:월|달|\d)\s*(?:부터|까지|~|∼)|(?:최근|지난)\s*\d+\s*개월|분기|다음\s*달|지지난\s*달/.test(text)) return null
+  const hits = collectMonthHits(text, currentMonth)
+  if (hits.length > 2 || (hits.length === 2 && !COMPARE_MARKER_RE.test(text))) return null
+  return text
+}
 
 function collectMonthHits(question: string, currentMonth: string): MonthHit[] {
   const hits: MonthHit[] = []
@@ -427,10 +452,7 @@ export function findDepartmentInQuestion(question: string, employees: EnswerEmpl
   for (const department of departments) {
     if (lower.includes(department.toLowerCase()) && (!best || department.length > best.length)) best = department
   }
-  if (best) return best
-  const fallback = /([가-힣A-Za-z][가-힣A-Za-z0-9]{0,19}(?:팀|부|실|본부|센터))/.exec(text)
-  if (fallback && fallback[1] && !['부서', '팀', '실', '센터', '본부'].includes(fallback[1])) return fallback[1]
-  return undefined
+  return best
 }
 
 export type QuestionFilters = { projectId?: string; department?: string; employeeNo?: string }
@@ -488,7 +510,7 @@ export function violatesEmployeeScope(
     if (mentionsEmployee(text, employee)) return true
   }
   // Unknown employee-number-looking tokens are treated as an attempt to name another employee.
-  const idTokens = text.match(/[A-Za-z]-\d{2,}|(?<![A-Za-z0-9-])[A-Za-z]\d{3,}(?![A-Za-z0-9-])/g) ?? []
+  const idTokens = text.match(/(?<![A-Za-z0-9-])(?:[A-Za-z]-\d{2,}|[A-Za-z]\d{3,})(?![A-Za-z0-9-])/g) ?? []
   for (const token of idTokens) {
     if (normalizeEmployeeNo(token) !== selfNorm) return true
   }
@@ -496,17 +518,9 @@ export function violatesEmployeeScope(
     return true
   }
   if (/(?:부서|사원|직원|팀|조직|성명|사람)\s*(?:별로|별|마다|기준|단위)/.test(text)) return true
-  if (/전체/.test(text) && !/(내|본인|제|나의|내가|저의)/.test(text)) return true
-  const selfEmployee = employees.find(
-    (employee) => employee && normalizeEmployeeNo(String(employee.employeeNo ?? '')) === selfNorm,
-  )
-  const selfDepartment = selfEmployee?.department
-  for (const employee of employees) {
-    if (!employee || !employee.department) continue
-    if (employee.department === selfDepartment) continue
-    if (text.includes(employee.department)) return true
-  }
-  return false
+  if (/전체|모든\s*(?:사원|직원)/.test(text) && !/(?:^|\s)(?:내가|내|본인|제|나의|저의)(?:\s|의|전체)/.test(text)) return true
+  // Even the user's own department is a group request, never a synonym for "my receipts".
+  return /부서|우리\s*팀|소속\s*팀|팀원|조직|(?:^|\s)팀(?:\s|의|은|이|만|$)/.test(text) || !!findDepartmentInQuestion(text, employees)
 }
 
 export type ResidualOptions = {
@@ -532,12 +546,13 @@ export function residualText(question: string, options: ResidualOptions): string
   for (const employee of options.employees) {
     if (!employee) continue
     if (typeof employee.employeeNo === 'string' && employee.employeeNo.length >= 2) terms.push(employee.employeeNo)
+    if (employee.employeeNo) terms.push(normalizeEmployeeNo(employee.employeeNo))
     if (typeof employee.name === 'string' && employee.name.length >= 2) terms.push(employee.name)
     if (typeof employee.department === 'string' && employee.department.length >= 2) terms.push(employee.department)
   }
   terms.sort((a, b) => b.length - a.length)
   for (const term of terms) {
-    if (term) text = text.split(term).join(' ')
+    if (term) text = text.replace(new RegExp(escapeRegExp(term).replace(/ +/g, '\\s*'), 'gi'), ' ')
   }
   text = text.replace(new RegExp(NUM_MONTH_RE.source, 'g'), ' ')
   text = text.replace(new RegExp(RELATIVE_MONTH_RE.source, 'gi'), ' ')
@@ -562,4 +577,36 @@ export function groupToBreakdownIntent(groupBy: EnswerGroupBy): string {
   if (groupBy === 'employee') return 'employee_breakdown'
   if (groupBy === 'workflow') return 'pending_receipts'
   return 'monthly_summary'
+}
+
+/** The planner supports one entity of each kind, without exclusions or status subsets. */
+export function clarifyConditions(
+  question: string,
+  residual: string,
+  scope: EnswerScope,
+  employees: EnswerEmployee[],
+  projects: EnswerProject[],
+  intent?: string,
+): string | null {
+  if (/제외|빼고|빼면|빼서|뺀|말고|제하고|아닌/.test(question)) {
+    return '제외 조건을 적용할 수 없어요. 포함할 대상 한 곳을 지정해 주세요.'
+  }
+  if (/승인(?!\s*(?:금액|액))|보완|반려|재제출|제출\s*(?:완료|된|한|대기|중)|처리\s*완료|approved|returned|submitted/i.test(question)) {
+    return '개별 처리 상태로 한정할 수 없어요. 전체 사용 금액이나 처리가 필요한 영수증으로 물어봐 주세요.'
+  }
+  const target = '대상을 한 가지로 확인하기 어려워요. 등록된 사번, 부서명 또는 프로젝트명을 하나씩 지정해 주세요.'
+  if (scope.role === 'admin' && /(?:^|\s)(내|나의|내가|본인|저의|제)(?:\s|$)/.test(residual)) return target
+  const departments = new Set(employees.map(e => e.department).filter(d => d && question.toLowerCase().includes(d.toLowerCase())))
+  if (departments.size > 1 || employees.filter(e => mentionsEmployee(question, e)).length > 1 ||
+      projects.filter(p => findProjectInQuestion(question, [p])).length > 1) return target
+  if (!intent || intent === 'erp_status') return null
+  if (!departments.size && /부서|우리\s*팀|소속\s*팀/.test(question) &&
+      !DEPARTMENT_GROUP_RE.test(question) && !/전체|모든/.test(question)) return target
+  // A name or identifier left after removing periods, known filters and request wording
+  // cannot be silently discarded. Otherwise a narrow request can return a company total.
+  const general = /^(?:각|전체|전사|본인|저의|내|내가|나의|제|모든|전부|총합?|한|한번|했어|했는지|했나요|했지|한거|영수증|사번|님|건수|기록|돈|가장|제일|많은|많이|최대|최다|최고|높은|큰|누구|실|비용|등록한|등록된|순위)(?:은|는|이|가|을|를|의|만|도|요|으로)?$/
+  const pending = /^(?:아직|미처리|처리되지|않은|처리할|처리가?|필요한?|대기|미결|몇|수|건이야|건인가요|남은|있어|pending)(?:은|는|이|가|을|를|의|만|도|요)?$/i
+  if (residual.split(/\s+/).some(word => word && !general.test(word) &&
+      !(intent === 'pending_receipts' && pending.test(word)))) return target
+  return null
 }

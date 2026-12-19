@@ -45,9 +45,6 @@
 .kd-mobile :is(.kd-secondary,.kd-row):enabled:hover { background: #e0ebff; }
 .kd-mobile > :is(.kd-panel,.kd-primary) { margin-top: 24px; }
 .kd-panel { padding: 20px; border-radius: 18px; background: #f5f8fe; border: 1px solid #bfd3f6; }
-@supports (backdrop-filter: blur(20px)) {
-  .kd-panel { background: rgb(255 255 255 / 20%); backdrop-filter: blur(20px); border-color: rgb(255 255 255 / 82%); }
-}
 .kd-panel h2 { display: flex; justify-content: space-between; gap: 8px; margin-bottom: 12px; }
 .kd-panel h2 span { color: #003b90; }
 .kd-mobile .kd-row {

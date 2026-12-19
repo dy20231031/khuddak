@@ -7,10 +7,10 @@ import {
   ENSWER_DEFAULT_SUGGESTIONS,
   ENSWER_DISABLED_MESSAGE,
   ENSWER_ERROR_MESSAGE,
-  ensverErrorMessage,
-  ensverInitialSuggestions,
-  ensverKindLabel,
-  ensverShouldSend,
+  enswerErrorMessage,
+  enswerInitialSuggestions,
+  enswerKindLabel,
+  enswerShouldSend,
   normalizeEnswerReply,
 } from '../../../web/src/enswer/helpers.ts'
 
@@ -21,36 +21,38 @@ const WEB_ENSWER_DIR = join(ROOT, 'web', 'src', 'enswer')
 test('13-1. UI 기본 추천은 서버 추천과 같은 원문·순서(사원 4개·관리자 5개)이고 prop이 있으면 prop을 쓴다', () => {
   assert.deepEqual([...ENSWER_DEFAULT_SUGGESTIONS.employee], [...ENSWER_SUGGESTIONS.employee])
   assert.deepEqual([...ENSWER_DEFAULT_SUGGESTIONS.admin], [...ENSWER_SUGGESTIONS.admin])
-  assert.deepEqual(ensverInitialSuggestions('employee'), enswerSuggestions({ role: 'employee', employeeNo: '1001' }))
-  assert.deepEqual(ensverInitialSuggestions('admin'), enswerSuggestions({ role: 'admin' }))
-  assert.equal(ensverInitialSuggestions('employee').length, 4)
-  assert.equal(ensverInitialSuggestions('admin').length, 5)
+  assert.deepEqual(enswerInitialSuggestions('employee'), enswerSuggestions({ role: 'employee', employeeNo: '1001' }))
+  assert.deepEqual(enswerInitialSuggestions('admin'), enswerSuggestions({ role: 'admin' }))
+  assert.equal(enswerInitialSuggestions('employee').length, 4)
+  assert.equal(enswerInitialSuggestions('admin').length, 5)
   const custom = ['내가 원하는 질문?', '  두 번째 질문  ']
-  assert.deepEqual(ensverInitialSuggestions('employee', custom), ['내가 원하는 질문?', '두 번째 질문'])
-  assert.deepEqual(ensverInitialSuggestions('admin', []), [...ENSWER_DEFAULT_SUGGESTIONS.admin])
-  assert.deepEqual(ensverInitialSuggestions('admin', undefined), [...ENSWER_DEFAULT_SUGGESTIONS.admin])
+  assert.deepEqual(enswerInitialSuggestions('employee', custom), ['내가 원하는 질문?', '두 번째 질문'])
+  assert.deepEqual(enswerInitialSuggestions('admin', []), [...ENSWER_DEFAULT_SUGGESTIONS.admin])
+  assert.deepEqual(enswerInitialSuggestions('admin', undefined), [...ENSWER_DEFAULT_SUGGESTIONS.admin])
   // The returned array is a copy: mutating it must not corrupt later calls.
-  const first = ensverInitialSuggestions('admin')
+  const first = enswerInitialSuggestions('admin')
   first.push('mutated')
-  assert.equal(ensverInitialSuggestions('admin').length, 5)
+  assert.equal(enswerInitialSuggestions('admin').length, 5)
 })
 
 test('13-2. UI 오류 문구는 원시 예외 메시지를 노출하지 않고 고정 안전 문구를 쓴다', () => {
-  const raw = new Error('SECRET-KEY-123 at C:\\internal\\path\\store.sqlite')
-  const message = ensverErrorMessage(raw)
+  const path = join('internal','path','store.sqlite')
+  const raw = new Error('SECRET-KEY-123 at ' + path)
+  const message = enswerErrorMessage(raw)
   assert.equal(message, ENSWER_ERROR_MESSAGE)
-  assert.doesNotMatch(message, /SECRET|internal|sqlite|C:\\/)
-  assert.doesNotMatch(ensverErrorMessage('boom'), /boom/)
-  assert.equal(ensverErrorMessage(null, '   '), ENSWER_ERROR_MESSAGE)
-  assert.equal(ensverKindLabel('answer'), '답변')
-  assert.equal(ensverKindLabel('clarify'), '되묻기')
-  assert.equal(ensverKindLabel('empty'), '자료 없음')
-  assert.equal(ensverKindLabel('error'), '오류')
+  assert.doesNotMatch(message, /SECRET|internal|sqlite/)
+  assert.ok(!message.includes(path))
+  assert.doesNotMatch(enswerErrorMessage('boom'), /boom/)
+  assert.equal(enswerErrorMessage(null, '   '), ENSWER_ERROR_MESSAGE)
+  assert.equal(enswerKindLabel('answer'), '답변')
+  assert.equal(enswerKindLabel('clarify'), '되묻기')
+  assert.equal(enswerKindLabel('empty'), '자료 없음')
+  assert.equal(enswerKindLabel('error'), '오류')
   assert.match(ENSWER_DISABLED_MESSAGE, /사용할 수 없/)
-  assert.equal(ensverShouldSend('질문', false, false), true)
-  assert.equal(ensverShouldSend('   ', false, false), false)
-  assert.equal(ensverShouldSend('질문', true, false), false)
-  assert.equal(ensverShouldSend('질문', false, true), false)
+  assert.equal(enswerShouldSend('질문', false, false), true)
+  assert.equal(enswerShouldSend('   ', false, false), false)
+  assert.equal(enswerShouldSend('질문', true, false), false)
+  assert.equal(enswerShouldSend('질문', false, true), false)
 })
 
 test('13-3. 응답 정규화: 정상 응답은 보존하고 카드·표·추천의 비정상 항목은 버리며 잘못된 응답은 error로 바꾼다', () => {

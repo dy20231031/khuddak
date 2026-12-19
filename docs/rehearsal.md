@@ -5,7 +5,7 @@
 평가 노트북에서는 [실행 안내](deployment.md)로 웹과 API를 한 번만 시작한다. 합성 사원 A와 B의 코드, 관리자 코드를 각각 확인한다. 코드 파일과 브라우저의 비밀번호 화면은 발표 공유에서 제외한다. [합성 연습 파일](../demo/README.md)을 미리 준비한다. 개발용 자료나 사내 정보는 외부에 올리지 않는다.
 
 1. 상태 검사 `node --disable-warning=ExperimentalWarning deploy/check.ts`에서 웹과 세션 보호가 정상인지 본다.
-2. 브라우저 프로필을 나눈다. 일반 창과 같은 프로필의 탭은 쿠키를 공유한다. 개발 중에는 사내 LLM을 끈다.
+2. 브라우저 프로필을 나눈다. 일반 창과 같은 프로필의 탭은 쿠키를 공유한다. 다른 탭에서 로그인 세션을 바꾸면 이전 화면은 다음 요청 때 잠기고 저장 전 입력은 지워진다. 단순 만료는 기존 계정으로 다시 인증하면 작성 중 내용을 복원한다. 개발 중에는 사내 LLM을 끈다.
 3. 공통 주소가 승인되고 인증서가 준비됐을 때만 휴대폰과 PC를 그 주소로 연결한다. 별도 주소 두 곳을 띄우면 저장소가 다를 수 있다.
 4. 사원·프로젝트는 합성이다. 제출용 서버와 평가 노트북은 데이터와 코드를 별도로 관리한다.
 
@@ -33,6 +33,7 @@
 | 내부 모델 접속 실패·빈 응답 | 로컬 판독값과 전표 대조를 유지한다. 자동 재시도는 없다. 사람이 검토를 마치고, 필요하면 10초 이상 지난 뒤 직접 한 건만 요청한다. |
 | 공통 주소가 열리지 않음 | 승인된 제출용 합성 서버 또는 준비된 로컬 실행본과 독립 브라우저 프로필로 계속한다. 사용한 환경을 발표에서 밝힌다. |
 | 서버 재시작 | 같은 프로필·데이터 폴더로 다시 시작하고 로그인한다. 저장된 영수증·사진·검수는 유지된다. 업로드 대조 화면은 같은 자료를 다시 선택해 기록을 조회한다. 저장 전 편집은 브라우저에만 있다. |
+| 엔서 질의 지연 또는 실패 | 창을 닫고 원래 입력과 대조를 계속한다. 사원 내역, 관리자 월별 집계, 거래 목록에서 같은 기준으로 확인한다. 실제 모델로 재전송하지 않는다. |
 
 ## 재현 명령
 
@@ -40,15 +41,22 @@
 
 ```powershell
 $env:KHUDDAK_TEST_BUNDLE = '1'
-node --disable-warning=ExperimentalWarning --test test/*.test.mjs server/test/*.test.ts web/test/*.test.mjs
+node --disable-warning=ExperimentalWarning --test test/*.test.mjs server/test/*.test.ts server/test/enswer/*.test.ts web/test/*.test.mjs
 .\.venv\Scripts\python.exe -m unittest discover -s vision
 node --disable-warning=ExperimentalWarning web/e2e/rehearsal.mjs --ocr
 node --disable-warning=ExperimentalWarning web/e2e/resilience.mjs
+node --disable-warning=ExperimentalWarning web/e2e/monthly.mjs
+node --disable-warning=ExperimentalWarning web/e2e/session-change.mjs
+node --disable-warning=ExperimentalWarning web/e2e/https-restart.mjs
 node demo/generate.mjs
 node --disable-warning=ExperimentalWarning web/e2e/documents.mjs ../demo-samples
+node --disable-warning=ExperimentalWarning web/e2e/enswer.mjs ../demo-samples
 ```
 
 ## 12월 19일 자동 검사 기록
+
+- 로컬 HTTPS와 임시 인증서로 Edge 독립 세션 네 개를 열어 둔 채 서버를 종료하고 같은 주소와 저장소로 다시 시작했다. 종료는 1.01~1.03초, 재기동과 상태 점검은 0.10초 이내였다. 이전 쿠키 거부, 재인증, 사진 일치, 보완 사유, 재제출·승인 이력 및 사원별 엑셀을 확인했다. Windows 프로세스와 실제 휴대폰의 재시작은 이 검사 범위에 포함하지 않았다.
+- 엔서에서 사원 4개와 관리자 5개 추천을 한 번씩 눌러 각 1회 요청, 답변 첫 줄, 후속 조건, 최소화·복원·초기화, 세션 교체, 합성 엑셀·PDF 대조 결과를 확인했다. 규칙 기반으로 실행했으며 사내 모델이나 실제 ERP API를 호출하지 않았다.
 
 - 로그인한 Edge 세션 네 개에서 사원 등록, 두 기기 편집·월별 엑셀, 관리자 ERP 대조·검토 기록, 삭제 후 재조회, 두 사원의 격리와 보완·승인을 검사했다. 직접 입력판 17.69초, 합성 사진을 로컬 OCR로 읽은 실행은 31.79초였다.
 - OCR 빈 응답·단절·중단, 저장 뒤 응답 유실, 관리자 모의 오류를 포함한 장애 검사 네 항목이 세 번 연속 통과했다. 통합본에서 재현한 한 회는 5.95초였다.

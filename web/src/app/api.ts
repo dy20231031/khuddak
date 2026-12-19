@@ -9,7 +9,7 @@ export type Companion={type:'internal';employeeNo:string;name?:string}|{type:'ex
 export type Draft=Evidence & {employeeNo:string;merchantName:string;purposeAccount:string|null;purposeSubAccount:string|null;projectId:string|null;companions:Companion[]}
 export type Workflow={state:'submitted'|'returned'|'approved';reason:string|null;version:number;updatedAt:string|null}
 export type Receipt=Draft&{id:string;employeeName:string;department:string;totalCompanions:number;expenseAmount:number|null;image?:{url:string;mime:string};workflow?:Workflow}
-export type Settings={profile?:string;organization:string;workbookAccounts:number;provider:{enabled:boolean;source:string;model:string|null}}
+export type Settings={profile?:string;organization:string;workbookAccounts:number;enswer?:boolean;provider:{enabled:boolean;source:string;model:string|null}}
 export const stateNames={submitted:'제출 완료',returned:'보완 요청',approved:'승인 완료'} as const
 export const stateName=(r:Receipt)=>stateNames[r.workflow?.state??'submitted']
 export type Aggregate={count:number;totalAmount:number;expenseAmount:number;missingTotalCount:number;missingExpenseCount:number}
@@ -29,18 +29,30 @@ export class ApiError extends Error{
   }
 }
 export const post=(body:unknown,method='POST'):RequestInit=>({method,headers:{'Content-Type':'application/json'},body:JSON.stringify(body)})
+let view=''
+export function clearView(){view=''}
 export async function checked(path:string,init:RequestInit={}) {
   let response:Response
-  try{response=await fetch('/api'+path,{...init,signal:init.signal??AbortSignal.timeout(15000)})}
+  const headers=new Headers(init.headers)
+  const sent=view
+  if(sent)headers.set('X-Khuddak-View',sent)
+  try{response=await fetch('/api'+path,{...init,headers,signal:init.signal??AbortSignal.timeout(15000)})}
   catch(e){
     if(e instanceof DOMException&&e.name==='AbortError')throw new Error('요청을 중지했습니다. 완료된 내용은 남아 있습니다.')
     throw new Error('응답을 받지 못했습니다. 입력을 유지했습니다. 연결 상태를 확인하세요.')
   }
+  if(sent!==view)throw new Error('이전 세션 응답을 폐기했습니다.')
   if(!response.ok){
     const details=await response.json().catch(()=>null)
+    if(details?.error?.code==='SESSION_CHANGED'){
+      clearView()
+      window.dispatchEvent(new Event('khuddak:changed'))
+    }
     if(response.status===401&&path!=='/session')window.dispatchEvent(new Event('khuddak:expired'))
     throw new ApiError(details?.error?.code??'REQUEST',details?.error?.message??'요청을 처리하지 못했습니다. 다시 확인하세요.')
   }
+  if(path==='/session'&&init.method==='DELETE')clearView()
+  if(path==='/session'&&response.headers.has('x-khuddak-view'))view=response.headers.get('x-khuddak-view')!
   return response
 }
 export async function api<T>(path:string,init:RequestInit={}):Promise<T>{

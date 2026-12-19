@@ -6,6 +6,7 @@ import {Monthly} from './Monthly'
 import {compareRows,demo,evidence,fingerprint} from './compare'
 import {Inbox} from './Inbox'
 import {OriginalViewer} from './OriginalViewer'
+import {EnswerDock} from './EnswerDock'
 
 const states:Status[]=['불일치','확인 필요','일치']
 const empty:Scan={merchantName:null,businessNo:null,paidOn:null,approvalNo:null,total:null,taxableSupply:null,exempt:null,vat:null,source:'직접 입력',location:'직접 입력'}
@@ -64,7 +65,7 @@ function Onsite({finding:f}:{finding:Finding}){
   </div>
 }
 
-export function AdminApp({settings}:{settings:Settings}){
+export function AdminApp({settings,locked=false}:{settings:Settings;locked?:boolean}){
   const [tab,view]=useState<'compare'|'summary'|'inbox'>('compare')
   const [month,setMonth]=useState(monthNow)
   const [scans,setScans]=useState<Scan[]>([])
@@ -102,6 +103,16 @@ export function AdminApp({settings}:{settings:Settings}){
   const visible=(k:Filter)=>findings.map((_,i)=>i).filter(i=>count(k,i)&&queryText(findings[i]).includes(search.toLowerCase()))
   const positions=visible(filter)
   const mode=demoMode?'합성 예시 · 모의 판독':'로컬 OCR'
+  const comparison=useMemo(()=>{
+    if(!settings.enswer||loading||busy||editing||!lines.length||!scans.length||
+       !findings.length||refs.length!==findings.length||refs.some(ref=>!decisions[ref]))return
+    const total=findings.length
+    const confirmed=refs.filter(ref=>decisions[ref].confirmed).length
+    const matched=findings.filter(f=>f.status==='일치').length
+    const mismatch=findings.filter(f=>f.status==='불일치').length
+    return {source:demoMode?mode:scans.some(s=>s.corrected||s.source==='직접 입력')?'직접 입력·보완 포함':mode,
+      counts:{total,matched,mismatch,needsReview:total-matched-mismatch,confirmed,unreviewed:total-confirmed}}
+  },[settings.enswer,loading,busy,editing,lines,scans,findings,refs,decisions,demoMode,mode])
   const isActive=!!(scans.length||lines.length)
   useEffect(()=>()=>cancel.current?.abort(),[])
   useEffect(()=>{
@@ -227,6 +238,7 @@ export function AdminApp({settings}:{settings:Settings}){
   }
   const source=f?.scan
   return <>
+    {settings.enswer&&!locked&&<EnswerDock role="admin" comparison={comparison}/>}
     <div className="headline">
       <div><h1>재무 검토</h1><p>{mode} · {settings.provider.enabled?'사내 LLM 수동 검토 가능':'사내 LLM 꺼짐'}</p></div>
       <div className="segmented">
