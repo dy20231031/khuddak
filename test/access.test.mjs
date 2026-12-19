@@ -7,6 +7,7 @@ import {createService} from '../integration/app.ts'
 import {provider} from '../integration/provider.ts'
 import {readXlsx} from '../server/src/xlsx-reader.ts'
 import {randomUUID} from 'node:crypto'
+import {get as httpGet} from 'node:http'
 
 const codes={admin:randomUUID(),employees:{'1001':randomUUID(),'A-2002':randomUUID()}}
 const post=value=>({method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(value)})
@@ -34,11 +35,21 @@ async function setup(t){
     assert.match(cookie,/HttpOnly; SameSite=Strict/)
     return (path,init={})=>call('/api'+path,{...init,headers:{...init.headers,cookie:cookie.split(';')[0]}})
   }
-  return {call,login,restart:async()=>{await app.close();await start()}}
+  // Native fetch replaces the browser's navigation mode with cors.
+  const navigate=path=>new Promise((resolve,reject)=>{
+    httpGet(endpoint+path,{headers:{'sec-fetch-site':'cross-site','sec-fetch-mode':'navigate'}},r=>{
+      r.resume()
+      resolve(r.statusCode)
+    }).on('error',reject)
+  })
+  return {call,login,navigate,restart:async()=>{await app.close();await start()}}
 }
 
 test('비로그인·위조한 관리자 권한·다른 출처·로그아웃을 서버에서 거절한다',async t=>{
-  const {call,login}=await setup(t)
+  const {call,login,navigate}=await setup(t)
+  assert.equal(await navigate('/api/session'),403)
+  assert.equal(await navigate('/'),process.env.KHUDDAK_TEST_BUNDLE==='1'?200:await call('/').then(r=>r.status))
+  assert.notEqual(await navigate('/'),403)
   assert.equal((await call('/api/receipts')).status,401)
   assert.equal((await call('/api/session',post({role:'admin',code:codes.employees['1001']}))).status,401)
   assert.equal((await call('/api/session',{headers:{origin:'https://example.invalid'}})).status,403)

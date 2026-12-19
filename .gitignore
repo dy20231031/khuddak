@@ -22,3 +22,12 @@ node_modules/
 dist/
 data/
 uploads/
+access.json
+*.pem
+*.key
+*.pfx
+*.p12
+*.webm
+*.har
+playwright-report/
+test-results/

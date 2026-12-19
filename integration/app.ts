@@ -33,7 +33,8 @@ export function createService(options:{dataDir:string;lookup?:LookupCatalog;code
     res.setHeader('Content-Security-Policy',"default-src 'self'; img-src 'self' data: blob:; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'")
     if(!/^(localhost|127\.0\.0\.1|\[::1\])(:\d+)?$/i.test(host) && host!==env.KHUDDAK_ALLOWED_HOST)
       throw new ValidationError(403,'HOST','등록되지 않은 호스트입니다.')
-    if(req.headers['sec-fetch-site']==='cross-site'||(req.headers.origin&&
+    const landing=req.method==='GET'&&(path==='/'||path==='/index.html')&&req.headers['sec-fetch-mode']==='navigate'
+    if((!landing&&req.headers['sec-fetch-site']==='cross-site')||(req.headers.origin&&
         !['http://'+host,'https://'+host].includes(req.headers.origin)))
       throw new ValidationError(403,'ORIGIN','같은 출처의 화면에서 요청하세요.')
     if(!path.startsWith('/api/')){
