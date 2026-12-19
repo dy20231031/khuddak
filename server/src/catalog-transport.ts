@@ -22,7 +22,16 @@ type ResponseLike = {
   headers?: {
     get(name: string): string | null
   }
-  arrayBuffer(): Promise<unknown>
+  body?: unknown
+  arrayBuffer?: () => Promise<unknown>
+}
+
+type ReadableBody = {
+  getReader(): {
+    read(): Promise<{ done?: boolean; value?: unknown }>
+    cancel(reason?: unknown): unknown
+    releaseLock(): void
+  }
 }
 
 class CatalogTransportError extends Error {
@@ -63,6 +72,7 @@ function normalizeBaseUrl(value: unknown): string {
     throw error('INVALID_BASE_URL')
   }
   if (
+    !/^https:\/\//i.test(value) ||
     /[\u0000-\u0020\u007f-\u009f]/.test(value) ||
     value.includes('?') ||
     value.includes('#') ||
@@ -95,6 +105,14 @@ function normalizeBaseUrl(value: unknown): string {
     throw error('INVALID_BASE_URL')
   }
   return url.origin
+}
+
+function isReadableBody(value: unknown): value is ReadableBody {
+  return (
+    typeof value === 'object' &&
+    value !== null &&
+    typeof (value as { getReader?: unknown }).getReader === 'function'
+  )
 }
 
 function normalizeApiKey(value: unknown): string {
@@ -137,7 +155,7 @@ function asResponseLike(value: unknown): ResponseLike {
     !Number.isInteger(candidate.status) ||
     candidate.status < 0 ||
     candidate.status > 599 ||
-    typeof candidate.arrayBuffer !== 'function'
+    (!isReadableBody(candidate.body) && typeof candidate.arrayBuffer !== 'function')
   ) {
     throw error('NETWORK_ERROR')
   }
@@ -166,7 +184,116 @@ function toBuffer(value: unknown): Buffer {
   throw error('NETWORK_ERROR')
 }
 
-async function readJsonResponse(value: unknown): Promise<unknown> {
+function cancelResponseBody(response: ResponseLike): void {
+  let body: unknown
+  try {
+    body = response.body
+  } catch {
+    return
+  }
+  if (!isReadableBody(body)) return
+  try {
+    const reader = body.getReader()
+    try {
+      Promise.resolve(reader.cancel()).catch(() => {})
+    } finally {
+      try {
+        reader.releaseLock()
+      } catch {
+        // 잠금 해제는 정리 단계이므로 실패해도 오류를 바꾸지 않는다.
+      }
+    }
+  } catch {
+    // 본문 정리 실패는 원래 오류 코드를 덮지 않는다.
+  }
+}
+
+async function readStreamBody(
+  stream: ReadableBody,
+  status: number,
+  signal: AbortSignal,
+): Promise<Buffer> {
+  const reader = stream.getReader()
+  const chunks: Buffer[] = []
+  let total = 0
+  let cancelRequested = false
+
+  const cancelReader = (): void => {
+    if (cancelRequested) return
+    cancelRequested = true
+    try {
+      Promise.resolve(reader.cancel()).catch(() => {})
+    } catch {
+      // 취소 실패는 원래 오류 코드를 덮지 않는다.
+    }
+  }
+  const onAbort = (): void => cancelReader()
+
+  signal.addEventListener('abort', onAbort, { once: true })
+  try {
+    if (signal.aborted) {
+      cancelReader()
+      throw error('NETWORK_ERROR')
+    }
+    for (;;) {
+      const result = await reader.read()
+      if (signal.aborted) {
+        cancelReader()
+        throw error('NETWORK_ERROR')
+      }
+      if (result?.done === true) break
+      const chunk = toBuffer(result?.value)
+      if (chunk.byteLength === 0) continue
+      total += chunk.byteLength
+      if (total > MAX_RESPONSE_BYTES) {
+        cancelReader()
+        throw error('RESPONSE_TOO_LARGE', status)
+      }
+      chunks.push(chunk)
+    }
+  } catch (caught) {
+    cancelReader()
+    if (caught instanceof CatalogTransportError) throw caught
+    throw error('NETWORK_ERROR')
+  } finally {
+    signal.removeEventListener('abort', onAbort)
+    try {
+      reader.releaseLock()
+    } catch {
+      // 이미 잠금이 해제되었거나 읽기가 진행 중이면 무시한다.
+    }
+  }
+
+  if (signal.aborted) throw error('NETWORK_ERROR')
+  return Buffer.concat(chunks, total)
+}
+
+async function readResponseBody(
+  response: ResponseLike,
+  status: number,
+  signal: AbortSignal,
+): Promise<Buffer> {
+  let body: unknown
+  try {
+    body = response.body
+  } catch {
+    body = null
+  }
+  if (isReadableBody(body)) return readStreamBody(body, status, signal)
+
+  if (typeof response.arrayBuffer === 'function') {
+    let rawBody: unknown
+    try {
+      rawBody = await response.arrayBuffer()
+    } catch {
+      throw error('NETWORK_ERROR')
+    }
+    return toBuffer(rawBody)
+  }
+  throw error('NETWORK_ERROR')
+}
+
+async function readJsonResponse(value: unknown, signal: AbortSignal): Promise<unknown> {
   const response = asResponseLike(value)
   const status = response.status
 
@@ -175,26 +302,33 @@ async function readJsonResponse(value: unknown): Promise<unknown> {
     response.type === 'opaqueredirect' ||
     (status >= 300 && status <= 399)
   ) {
+    cancelResponseBody(response)
     throw error('REDIRECT_NOT_ALLOWED', status)
   }
   if (response.type === 'error' || status < 100 || status > 599) {
+    cancelResponseBody(response)
     throw error('NETWORK_ERROR')
   }
-  if (status === 401 || status === 403) throw error('AUTH_ERROR', status)
-  if (status < 200 || status > 299) throw error('HTTP_ERROR', status)
+  if (status === 401 || status === 403) {
+    cancelResponseBody(response)
+    throw error('AUTH_ERROR', status)
+  }
+  if (status < 200 || status > 299) {
+    cancelResponseBody(response)
+    throw error('HTTP_ERROR', status)
+  }
 
   const contentLength = declaredContentLength(response)
   if (contentLength !== null && contentLength > MAX_RESPONSE_BYTES) {
+    cancelResponseBody(response)
     throw error('RESPONSE_TOO_LARGE', status)
   }
-
-  let rawBody: unknown
-  try {
-    rawBody = await response.arrayBuffer()
-  } catch {
+  if (signal.aborted) {
+    cancelResponseBody(response)
     throw error('NETWORK_ERROR')
   }
-  const body = toBuffer(rawBody)
+
+  const body = await readResponseBody(response, status, signal)
   if (body.byteLength > MAX_RESPONSE_BYTES) throw error('RESPONSE_TOO_LARGE', status)
   if (body.byteLength === 0) throw error('EMPTY_RESPONSE', status)
 
@@ -246,7 +380,7 @@ export function createCatalogTransport(options: CatalogTransportOptions): Catalo
         if (timeoutError) throw timeoutError
         throw error('NETWORK_ERROR')
       }
-      return readJsonResponse(response)
+      return readJsonResponse(response, controller.signal)
     })()
 
     try {

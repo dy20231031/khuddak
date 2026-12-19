@@ -159,6 +159,10 @@ test('설정 검증: 잘못된 baseUrl과 apiKey는 send를 호출하지 않고 
     'erp.example.test',
     'http://erp.example.test',
     'ftp://erp.example.test',
+    'https:erp.example.test',
+    'https:/erp.example.test',
+    'https:///erp.example.test',
+    '//erp.example.test',
     'https://user:pass@erp.example.test',
     'https://user@erp.example.test',
     'https://erp.example.test/api',
@@ -746,6 +750,194 @@ test('성공한 요청은 기본 타임아웃 타이머를 정리한다', async 
   assert.deepEqual(await transport.organization(), { ok: true })
   t.mock.timers.tick(5000)
   assert.equal(capturedSignal?.aborted, false)
+})
+
+function chunkedResponse(
+  chunks: Uint8Array[],
+  hooks: { onPull?: () => void; onCancel?: () => void } = {},
+) {
+  let index = 0
+  const stream = new ReadableStream<Uint8Array>({
+    pull(controller) {
+      hooks.onPull?.()
+      if (index < chunks.length) controller.enqueue(chunks[index++])
+      else controller.close()
+    },
+    cancel() {
+      hooks.onCancel?.()
+    },
+  })
+  return stream
+}
+
+function bodyOnlyResponse(stream: ReadableStream<Uint8Array>, status = 200, headers: HeadersInit = {}) {
+  return {
+    status,
+    redirected: false,
+    type: 'basic',
+    headers: new Headers(headers),
+    body: stream,
+  }
+}
+
+async function flushAsync() {
+  await new Promise<void>((resolve) => setImmediate(resolve))
+  await new Promise<void>((resolve) => setTimeout(resolve, 5))
+}
+
+test('스트리밍 크기 제한: Content-Length 없이 3MiB를 넘으면 reader를 취소하고 RESPONSE_TOO_LARGE로 거부한다', async () => {
+  const oneMiB = new Uint8Array(1024 * 1024).fill(0x61)
+  const chunks = Array.from({ length: 6 }, () => oneMiB)
+  let pulls = 0
+  let cancelled = 0
+  const stream = chunkedResponse(chunks, {
+    onPull: () => { pulls += 1 },
+    onCancel: () => { cancelled += 1 },
+  })
+  const { calls, send } = fakeSend(() => bodyOnlyResponse(stream))
+  const transport = createCatalogTransport({
+    baseUrl: 'https://erp-private.example',
+    apiKey: API_KEY,
+    send,
+  })
+
+  const error = await rejectionOf(transport.organization())
+  expectError(error, 'RESPONSE_TOO_LARGE', 200)
+  assert.equal(error.cause, undefined)
+  assertSanitized(error, [API_KEY, 'erp-private.example', '/org-chart'])
+  await flushAsync()
+  assert.equal(cancelled, 1)
+  assert.ok(pulls >= 4, `3MiB를 넘길 만큼 읽지 않았습니다: ${pulls}`)
+  assert.ok(pulls < chunks.length, `초과 후에도 계속 읽었습니다: ${pulls}`)
+  assert.equal(stream.locked, false)
+  assert.equal(calls.length, 1)
+})
+
+test('스트리밍 본문: Content-Length가 없어도 여러 청크의 UTF-8 JSON을 합쳐 해석하고 잠금을 해제한다', async () => {
+  const value = { ok: true, label: '연구 프로젝트', nested: [1, 2, 3] }
+  const bytes = new TextEncoder().encode(JSON.stringify(value))
+  const stream = chunkedResponse([
+    bytes.slice(0, 11),
+    bytes.slice(11, 12),
+    bytes.slice(12, 20),
+    bytes.subarray(20),
+  ])
+  const { send } = fakeSend(() => bodyOnlyResponse(stream))
+  const transport = createCatalogTransport({ baseUrl: BASE_URL, apiKey: API_KEY, send })
+
+  assert.deepEqual(await transport.organization(), value)
+  assert.equal(stream.locked, false)
+})
+
+test('스트리밍 오류: reader.read 실패 시 원본 오류를 숨기고 reader를 취소·잠금 해제한다', async () => {
+  const rawMessage = `stream failed ${API_KEY} SECRET-BODY-MARKER`
+  const secrets = [API_KEY, BASE_URL, '/org-chart', 'SECRET-BODY-MARKER']
+  let cancelCalls = 0
+  let releaseCalls = 0
+  const reader = {
+    read: async () => {
+      throw new Error(rawMessage)
+    },
+    cancel: async () => {
+      cancelCalls += 1
+    },
+    releaseLock: () => {
+      releaseCalls += 1
+    },
+  }
+  const { calls, send } = fakeSend(() => ({
+    status: 200,
+    redirected: false,
+    type: 'basic',
+    headers: new Headers(),
+    body: { getReader: () => reader },
+  }))
+  const transport = createCatalogTransport({
+    baseUrl: 'https://erp-private.example',
+    apiKey: API_KEY,
+    send,
+  })
+
+  const error = await rejectionOf(transport.organization())
+  expectError(error, 'NETWORK_ERROR')
+  assert.equal(error.cause, undefined)
+  assertSanitized(error, secrets)
+  await flushAsync()
+  assert.equal(cancelCalls, 1)
+  assert.equal(releaseCalls, 1)
+  assert.equal(calls.length, 1)
+})
+
+test('스트리밍 타임아웃: 본문 읽기가 멈춰도 TIMEOUT이며 reader를 취소하고 send는 한 번만 호출한다', async () => {
+  let pulls = 0
+  let cancelled = 0
+  const stream = new ReadableStream<Uint8Array>({
+    pull() {
+      pulls += 1
+      return new Promise<void>(() => {})
+    },
+    cancel() {
+      cancelled += 1
+    },
+  })
+  const { calls, send } = fakeSend(() => bodyOnlyResponse(stream))
+  const transport = createCatalogTransport({
+    baseUrl: BASE_URL,
+    apiKey: API_KEY,
+    send,
+    timeoutMs: 50,
+  })
+
+  const error = await rejectionOf(transport.organization())
+  expectError(error, 'TIMEOUT')
+  assert.equal(error.cause, undefined)
+  await flushAsync()
+  assert.equal(cancelled, 1)
+  assert.equal(stream.locked, false)
+  assert.equal(pulls, 1)
+  assert.equal(calls.length, 1)
+})
+
+test('HTTP 오류 본문: 401/500 응답의 스트림은 pull하지 않고 cancel만 수행한다', async () => {
+  for (const [status, code] of [[401, 'AUTH_ERROR'], [500, 'HTTP_ERROR']] as const) {
+    let readCalls = 0
+    let cancelled = 0
+    let releaseCalls = 0
+    const reader = {
+      read: async () => {
+        readCalls += 1
+        return { done: false, value: new TextEncoder().encode('SECRET-BODY-MARKER') }
+      },
+      cancel: async () => {
+        cancelled += 1
+      },
+      releaseLock: () => {
+        releaseCalls += 1
+      },
+    }
+    const { calls, send } = fakeSend(() => ({
+      status,
+      redirected: false,
+      type: 'basic',
+      headers: new Headers(),
+      body: { getReader: () => reader },
+    }))
+    const transport = createCatalogTransport({
+      baseUrl: 'https://erp-private.example',
+      apiKey: API_KEY,
+      send,
+    })
+
+    const error = await rejectionOf(transport.organization())
+    expectError(error, code, status)
+    assert.equal(error.cause, undefined)
+    assertSanitized(error, [API_KEY, 'erp-private.example', 'SECRET-BODY-MARKER', '/org-chart'])
+    assert.equal(readCalls, 0)
+    await flushAsync()
+    assert.equal(cancelled, 1)
+    assert.equal(releaseCalls, 1)
+    assert.equal(calls.length, 1)
+  }
 })
 
 test('주입한 send만 사용하고 전역 fetch를 호출하지 않는다', async () => {
