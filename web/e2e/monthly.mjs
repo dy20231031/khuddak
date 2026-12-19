@@ -12,7 +12,7 @@ const started=performance.now()
 const dir=mkdtempSync(join(tmpdir(),'khuddak-monthly-'))
 const codes={admin:randomUUID(),employees:{'1001':randomUUID(),'A-2002':randomUUID(),'2003':randomUUID()}}
 const errors=[]
-const service=createService({dataDir:dir,codes,env:{KHUDDAK_LLM_PROVIDER:'off',KHUDDAK_FINAL_EVALUATION:'0'},
+const service=createService({dataDir:dir,codes,assets:process.env.KHUDDAK_TEST_ASSETS,env:{KHUDDAK_LLM_PROVIDER:'off',KHUDDAK_FINAL_EVALUATION:'0'},
   send:async()=>{errors.push('unexpected provider request');throw new Error('blocked')}})
 const capture=process.env.KHUDDAK_CAPTURES
 const month='2026-12',department='합성재무팀'
@@ -69,11 +69,23 @@ async function exportsFor(filters,receipts){
   for(const [name,sheet] of [['내역 엑셀','영수증'],['ERP 양식 26열','상세']]){
     const link=page.getByRole('link',{name,exact:true})
     assert.deepEqual(params(new URL(await link.getAttribute('href'),host)),filters)
+    const linkPath=await link.getAttribute('href')
     const pending=page.waitForEvent('download')
+    const response=page.waitForResponse(r=>r.url()===new URL(linkPath,host).href)
     await link.click()
     const download=await pending
-    assert.deepEqual(params(download.url()),filters)
+    const excel=await response
+    assert.equal(excel.status(),200)
+    assert.deepEqual(params(excel.url()),filters)
     const {sheets}=readXlsx(readFileSync(await download.path()))
+    if(sheet==='영수증'){
+      const totals=sheets.find(s=>s.name==='요약').rows[1]
+      for(const [col,field] of [[5,'total'],[6,'expenseAmount']]){
+        const recognized=receipts.filter(r=>r[field]!==null)
+        assert.equal(totals[col]?.value??null,recognized.length?recognized.reduce((n,r)=>n+r[field],0):null)
+        assert.equal(totals[col+2].value,receipts.length-recognized.length)
+      }
+    }
     const body=sheets.find(s=>s.name===sheet).rows.slice(1)
     assert.deepEqual(body.map(r=>r[0].value).sort(),receipts.map(r=>r.id).sort())
     for(const r of receipts){

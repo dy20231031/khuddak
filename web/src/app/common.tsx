@@ -1,6 +1,6 @@
 import {useEffect,useState,type ReactNode} from 'react'
 import {type Evidence,won as validWon} from '../core/review'
-import {won} from './api'
+import {checked,reason,won} from './api'
 
 const glyphs={
   receipt:'M5 3h14v18l-3.5-2-3.5 2-3.5-2L5 21ZM9 8h6M9 12h4',
@@ -79,11 +79,41 @@ export function InfoFields({value,change,admin=false}:{value:Evidence&{merchantN
 export function Month({month,set}:{month:string;set:(m:string)=>void}){
   return <label className="month"><span>조회 월</span><input type="month" value={month} onChange={e=>{if(e.target.value)set(e.target.value)}}/></label>
 }
-export function Exports({month,department}:{month:string;department?:string}){
+export function Exports({month,department,employeeNo}:{month:string;department?:string;employeeNo?:string}){
+  const [error,fail]=useState('')
+  const [pending,wait]=useState('')
   const parameters=new URLSearchParams({month})
   if(department)parameters.set('department',department)
-  return <div className="actions">
-    <a className="btn" href={'/api/exports/receipts.xlsx?'+parameters} download><Icon name="download"/>내역 엑셀</a>
-    <a className="btn primary" href={'/api/exports/receipts-mobile-draft.xlsx?'+parameters} download><Icon name="download"/>ERP 양식 26열</a>
-  </div>
+  if(employeeNo)parameters.set('employeeNo',employeeNo)
+  useEffect(()=>fail(''),[month,employeeNo,department])
+  async function download(name:string){
+    if(pending)return
+    wait(name);fail('')
+    try{
+      const response=await checked('/exports/'+name+'.xlsx?'+parameters)
+      const data=await response.blob()
+      if(!data.type.includes('spreadsheetml.sheet')||await data.slice(0,2).text()!=='PK'){
+        throw new Error('엑셀 파일이 완성되지 않았습니다.')
+      }
+      const url=URL.createObjectURL(data)
+      const link=document.createElement('a')
+      link.download=name+'-'+month+'.xlsx'
+      link.href=url
+      document.body.append(link)
+      link.click()
+      link.remove()
+      window.setTimeout(()=>URL.revokeObjectURL(url),30000)
+    }catch(e){fail(reason(e)+' 조회 조건을 유지했습니다. 다시 다운로드해 주세요.')}
+    finally{wait('')}
+  }
+  return <>
+    <div className="actions" aria-busy={!!pending}>
+      {(['receipts','receipts-mobile-draft'] as const).map((name,i)=><a key={name}
+        className={i?'btn primary':'btn'} href={'/api/exports/'+name+'.xlsx?'+parameters} download
+        aria-disabled={!!pending} onClick={e=>{e.preventDefault();void download(name)}}>
+        <Icon name="download"/>{pending===name?'준비 중…':i?'ERP 양식 26열':'내역 엑셀'}
+      </a>)}
+    </div>
+    <Alert>{error}</Alert>
+  </>
 }

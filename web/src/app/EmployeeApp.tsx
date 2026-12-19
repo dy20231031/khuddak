@@ -1,6 +1,6 @@
 import {useEffect,useRef,useState} from 'react'
 import {CaptureScreen,EmployeeHome,ReceiptCard,type EmployeeReceipt} from '../ui'
-import {api,demoPhoto,monthNow,post,readPhoto,reason,recognize,won,stateName,
+import {api,ApiError,demoPhoto,monthNow,post,readPhoto,reason,recognize,won,stateName,
   type Account,type Draft,type Employee,type Project,type Receipt,type Settings} from './api'
 import {Alert,Exports,Flag,Icon,InfoFields,Month,unbalanced,useObjectURL} from './common'
 import type {Scan} from '../core/ledger'
@@ -13,6 +13,7 @@ const blank=(employeeNo:string):Draft=>({employeeNo,merchantName:'',businessNo:n
 const needsCheck=(r:Receipt)=>r.workflow?.state==='returned'||r.workflow?.state!=='approved'&&
   (r.vat===null||r.total===null||r.taxableSupply===null||!r.approvalNo||!r.purposeAccount||!r.projectId||unbalanced(r))
 const card=(r:Receipt):EmployeeReceipt=>({id:r.id,merchant:r.merchantName,paidOn:r.paidOn,total:r.total,
+  reason:r.workflow?.reason,
   status:r.workflow?.state==='returned'?'보완 요청':needsCheck(r)?'확인 필요':stateName(r)})
 function toDraft(r:Receipt){
   const result=blank(r.employeeNo)
@@ -40,6 +41,7 @@ export function EmployeeApp({user,settings}:{user:Employee;settings:Settings}){
   const [working,setWorking]=useState(false)
   const [approval,approve]=useState(false)
   const [remove,setRemove]=useState(false)
+  const [conflict,setConflict]=useState(false)
   const [origin,setOrigin]=useState('')
   const camera=useRef<HTMLInputElement>(null),picker=useRef<HTMLInputElement>(null)
   const controller=useRef<AbortController|null>(null)
@@ -50,7 +52,7 @@ export function EmployeeApp({user,settings}:{user:Employee;settings:Settings}){
   const returned=editing?.workflow?.state==='returned'
   const version=editing?.workflow?.version
   const versionHeaders:Record<string,string>=version?{'X-Receipt-Version':String(version)}:{}
-  const pending=rows.filter(needsCheck)
+  const pending=rows.filter(needsCheck).sort((a,b)=>Number(b.workflow?.state==='returned')-Number(a.workflow?.state==='returned'))
   const total=rows.reduce((n,r)=>n+(r.total??0),0)
   const missing=rows.filter(r=>r.total===null).length
   const selectedAccount=accounts.find(a=>a.account===draft.purposeAccount)
@@ -91,7 +93,7 @@ export function EmployeeApp({user,settings}:{user:Employee;settings:Settings}){
   }
   function reset(r?:Receipt){
     controller.current?.abort();controller.current=null;edit(r);setReading(false);setFile(undefined);setOrigin('')
-    setDraft(r?toDraft(r):blank(user.employeeNo));setExternal('');findPeople('');approve(false)
+    setDraft(r?toDraft(r):blank(user.employeeNo));setExternal('');findPeople('');approve(false);setConflict(false)
     key.current=crypto.randomUUID()
   }
   function start(){reset();go('photo')}
@@ -148,6 +150,19 @@ export function EmployeeApp({user,settings}:{user:Employee;settings:Settings}){
     return ''
   }
 
+  function failedChange(e:unknown){
+    if(e instanceof ApiError&&['STALE_RECEIPT','RECEIPT_APPROVED'].includes(e.code))setConflict(true)
+    setError(reason(e))
+  }
+  async function latest(){
+    if(!editing||working||!confirm('현재 편집 중인 내용을 닫고 다른 기기에서 저장한 내용을 불러올까요?'))return
+    setWorking(true)
+    try{
+      const {receipt}=await api<{receipt:Receipt}>('/receipts/'+editing.id)
+      reset(receipt);setMonth(receipt.paidOn!.slice(0,7));go('amount');reload(x=>x+1)
+    }catch(e){setError(reason(e))}
+    finally{setWorking(false)}
+  }
   async function save(){
     if(locked.current)return
     if(validate()){go('amount');setError(validate());return}
@@ -167,7 +182,7 @@ export function EmployeeApp({user,settings}:{user:Employee;settings:Settings}){
       const message=returned?'보완한 영수증을 다시 제출했습니다.':editing?'변경한 내역을 저장했습니다.':'영수증을 등록했습니다.'
       setMonth(draft.paidOn!.slice(0,7));search('');reload(x=>x+1)
       reset();go('history');inform(message)
-    }catch(e){setError(reason(e))}finally{locked.current=false;setWorking(false)}
+    }catch(e){failedChange(e)}finally{locked.current=false;setWorking(false)}
   }
   async function erase(){
     if(locked.current||!editing)return
@@ -175,13 +190,16 @@ export function EmployeeApp({user,settings}:{user:Employee;settings:Settings}){
     try{
       await api('/receipts/'+editing.id,{method:'DELETE',headers:versionHeaders})
       reset();go('history');inform('영수증과 첨부 사진을 삭제했습니다.');reload(x=>x+1)
-    }catch(e){setError(reason(e))}finally{locked.current=false;setWorking(false)}
+    }catch(e){failedChange(e)}finally{locked.current=false;setWorking(false)}
   }
   const list=rows.filter(r=>(r.merchantName+' '+r.approvalNo+' '+r.paidOn).toLowerCase().includes(query.toLowerCase()))
   const fileInput=(mobile:boolean)=><input type="file" hidden ref={mobile?camera:picker}
     accept="image/jpeg,image/png,image/webp" capture={mobile?'environment':undefined}
     aria-label={mobile?'카메라로 촬영':'영수증 사진 첨부'}
-    onChange={e=>{const f=e.target.files?.[0];e.target.value='';void choose(f)}}/>
+    onChange={e=>{const f=e.target.files?.[0];e.target.value='';if(!f)return
+      if(stage==='home'){reset();go('photo')}
+      void choose(f)
+    }}/>
   if(stage==='photo')return <div className="photo-page">
     {fileInput(false)}{fileInput(true)}
     <CaptureScreen preview={image?<img src={image} alt="첨부 영수증 미리보기"/>:<div className="shoot-tip">
@@ -199,8 +217,10 @@ export function EmployeeApp({user,settings}:{user:Employee;settings:Settings}){
   if(stage==='home'||stage==='history')return <>
     <Alert>{error}</Alert><Alert ok>{notice}</Alert>
     {stage==='home'&&<div className="phone-home">
+      {fileInput(false)}
       <EmployeeHome month={{label:month.replace('-', '년 ')+'월',count:rows.length,total:missing?null:total}}
-        pending={pending.map(card)} onSelect={select} onHistory={()=>go('history')} onCapture={start}/>
+        pending={pending.map(card)} onSelect={select} onHistory={()=>go('history')} onCapture={start}
+        onAlbum={()=>picker.current?.click()} onManual={()=>{reset();manual()}}/>
     </div>}
     <div className={stage==='home'?'desktop-home':''}>
       <div className="headline"><div><h1>내 영수증</h1><p>{user.name} · {user.department}</p></div>
@@ -209,7 +229,7 @@ export function EmployeeApp({user,settings}:{user:Employee;settings:Settings}){
           <button className="btn primary" onClick={start}><Icon name="plus"/>영수증 등록</button></div></div>
       <section className="metrics panel">
         <div><small>등록 건수</small><strong>{loading?'…':rows.length+'건'}</strong></div>
-        <div><small>결제 합계{missing?' · 미확인 '+missing+'건 제외':''}</small><strong>{loading?'…':won(total)}</strong></div>
+        <div><small>결제 합계{missing?' · 미확인 '+missing+'건 제외':''}</small><strong>{loading?'…':won(missing>0&&missing===rows.length?null:total)}</strong></div>
         <div><small>확인할 영수증</small><strong>{loading?'…':pending.length+'건'}</strong></div>
       </section>
       <section className="panel block">
@@ -249,17 +269,18 @@ export function EmployeeApp({user,settings}:{user:Employee;settings:Settings}){
         {editing&&<WorkflowLog receipt={editing}/>}
         <div className="section-title"><h2>{stage==='amount'?'영수증 정보':'사용 목적과 동반자'}</h2><small>{stage==='amount'?'1 / 2':'2 / 2'}</small></div>
         <Alert>{error}</Alert>
+        {conflict&&<button className="btn" disabled={working} onClick={latest}><Icon name="reset"/>최신 내역 다시 보기</button>}
         {stage==='amount'?<>
           {!approved&&<p className="hint">인식한 항목은 원본과 비교하세요. 빈칸은 미확인으로 저장됩니다.</p>}
           <fieldset className="block form-section" disabled={approved}><InfoFields value={draft} change={patch}/></fieldset>
           {duplicate&&<Alert>같은 승인번호·사업자번호·결제일의 등록 내역이 있습니다.</Alert>}
           <div className="actions between">
-            {editing&&!approved&&<button disabled={working} className="btn danger" onClick={()=>setRemove(true)}>삭제</button>}
+            {editing&&!approved&&<button disabled={working||conflict} className="btn danger" onClick={()=>setRemove(true)}>삭제</button>}
             <button className="btn primary" onClick={()=>validate()?setError(validate()):go('usage')}>{approved?'사용 정보 보기':'사용 정보 입력'}<Icon name="next"/></button>
           </div>
           {remove&&<div className="delete" role="alert"><strong>첨부 사진과 내역을 삭제할까요?</strong>
             <div className="actions"><button disabled={working} className="btn" onClick={()=>setRemove(false)}>취소</button>
-            <button disabled={working} className="btn danger" onClick={erase}>영구 삭제</button></div></div>}
+            <button disabled={working||conflict} className="btn danger" onClick={erase}>영구 삭제</button></div></div>}
         </>:<>
           <div className="expense"><span>{draft.merchantName} · {draft.paidOn}</span><b>{won(draft.total)}</b></div>
           <fieldset className="block form-section" disabled={approved||working}>
@@ -285,7 +306,7 @@ export function EmployeeApp({user,settings}:{user:Employee;settings:Settings}){
           </fieldset>
           {!approved&&<label className="check"><input type="checkbox" checked={approval} onChange={e=>approve(e.target.checked)}/>원본과 결제금액, 사용 정보를 확인했습니다.</label>}
           <div className="actions between"><button disabled={working} className="btn" onClick={()=>go('amount')}>금액 확인</button>
-            {!approved&&<button disabled={working||!approval} className="btn primary" onClick={save}><Icon name="check"/>{working?'저장 중…':returned?'보완 후 재제출':editing?'수정 저장':'등록 완료'}</button>}</div>
+            {!approved&&<button disabled={working||!approval||conflict} className="btn primary" onClick={save}><Icon name="check"/>{working?'저장 결과 확인 중…':returned?'보완 후 재제출':editing?'수정 저장':'등록 완료'}</button>}</div>
         </>}
       </section>
     </div>
