@@ -173,7 +173,6 @@ summary{cursor:pointer;color:var(--main);font-size:16px;font-weight:600}
   .original{display:grid;grid-template-columns:auto 1fr;align-items:center}
   .original .section-title,.original .identity{grid-column:1/-1}
   .original img{width:120px;height:100px}
-  .original img:hover{width:100%;height:auto;max-height:70vh;grid-column:1/-1}
   .original .empty{min-height:72px}
   .wide-table{display:none}
   .kd-mobile.small-list{display:block;width:100%;padding:0;background:transparent}
@@ -238,4 +237,27 @@ summary{cursor:pointer;color:var(--main);font-size:16px;font-weight:600}
   .compare td::before{display:block;font-size:12px;font-weight:500;opacity:.9}
   .compare td:nth-child(2)::before{content:"영수증"}.compare td:nth-child(3)::before{content:"ERP"}
   .compare td:nth-child(4)::before{content:"차액"}.compare td:nth-child(5)::before{content:"전표행"}
+}
+.wide-table,.table-scroll{max-height:65vh;overflow:auto}
+.wide-table thead th,.table-scroll thead th{position:sticky;top:0;z-index:1;background:#f5f8fe}
+.zoom-photo{display:block;width:100%;border:0;background:transparent;padding:0;cursor:zoom-in}
+.workflow-log {border-top:1px solid #BFD3F6;padding-top:14px;overflow-wrap:anywhere}
+.workflow-log summary {color:#003B90;font-weight:600;cursor:pointer}
+.workflow-log ol {margin:12px 0 0;padding:0;list-style:none;counter-reset:steps}
+.workflow-log li {padding:10px 0 10px 30px;position:relative;counter-increment:steps}
+.workflow-log li:before {content:counter(steps);position:absolute;left:0;color:#526174;font-size:14px;line-height:24px}
+.workflow-log li div {display:flex;gap:4px 12px;align-items:center;flex-wrap:wrap;justify-content:space-between}
+.workflow-log li b {color:#0B1F4D;font-size:16px}
+.workflow-log li time {font-size:13px;color:#526174}
+.workflow-log li p {color:#8A4009;margin:4px 0 0;white-space:pre-wrap}
+.wide-table,.table-scroll{max-height:64dvh;overscroll-behavior:contain}
+.wide-table thead th,.table-scroll thead th{position:sticky;top:0;z-index:1}
+.wide-table td.num,.unit-input input{text-align:right;font-variant-numeric:tabular-nums}
+.phone-home .kd-mobile{padding-inline:0}
+.phone-home .kd-mobile .kd-stack:first-child{overflow:hidden}
+@media(min-width:901px){
+  .compare tbody td:nth-child(4),.compare tbody tr:nth-child(n+3) td:nth-child(-n+3){text-align:right;font-variant-numeric:tabular-nums}
+}
+@media(max-width:900px){
+  .original img:hover{width:120px;height:100px;grid-column:auto}
 }

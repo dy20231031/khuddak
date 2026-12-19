@@ -62,6 +62,33 @@ async function expectError(response, status, code) {
   assert.equal(body.receipt, undefined)
 }
 
+test('검수 이력은 관리자와 제출자만 조회하며 삭제와 재시작 뒤에도 경계를 지킨다', async t => {
+  const { login, send, restart } = await fixture(t)
+  const admin = await login(), a = await login('1001'), b = await login('A-2002')
+  const { id } = await receipt(await a('/receipts', post(draft)), 201)
+  const path = '/receipts/' + id, events = path + '/workflow'
+  await receipt(await admin(path + '/decision', correction('합성 사유', 1)))
+  await receipt(await a(path, request('PATCH', {vat: 900}, 2)))
+  await receipt(await admin(path + '/decision', approve(3)))
+  await expectError(await send(events), 401, 'AUTH')
+  await expectError(await b(events + '?employeeNo=1001'), 404, 'NOT_FOUND')
+  await expectError(await admin(events, post({})), 405, 'METHOD')
+  const {items} = await (await a(events)).json()
+  assert.deepEqual(items.map(({state,reason,version})=>[state,reason,version]), [
+    ['submitted',null,1], ['returned','합성 사유',2], ['submitted',null,3], ['approved',null,4],
+  ])
+  for (const row of items) assert.deepEqual(Object.keys(row).sort(), ['reason','state','updatedAt','version'])
+  await restart()
+  const manager = await login(), owner = await login('1001')
+  assert.deepEqual(await (await manager(events)).json(), {items})
+  assert.deepEqual(await (await owner(events)).json(), {items})
+  await expectError(await (await login('A-2002'))(events), 404, 'NOT_FOUND')
+  await receipt(await manager(path + '/decision', correction('삭제 확인', 4)))
+  assert.equal((await owner(path, request('DELETE', null, 5))).status, 204)
+  await expectError(await manager(events), 404, 'NOT_FOUND')
+  await expectError(await owner(events), 404, 'NOT_FOUND')
+})
+
 test('검수 1 · 사원 제출, 보완 요청, 본인 재제출, 승인, 승인 후 재보완과 재시작', async t => {
   const { login, restart, database } = await fixture(t, 'submission')
   const admin = await login(), phone = await login('1001'), pc = await login('1001')

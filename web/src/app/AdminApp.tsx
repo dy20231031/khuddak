@@ -1,9 +1,11 @@
 import {useEffect,useMemo,useRef,useState} from 'react'
 import {reconcile,type Finding,type Line,type Scan,type Status} from '../core/ledger'
-import {api,checked,monthNow,post,readERP,reason,recognize,voucherOf,won,type Decision,type Receipt,type Settings,type Summary} from './api'
-import {Alert,amounts,Exports,Flag,Icon,InfoFields,Month} from './common'
+import {api,checked,monthNow,post,readERP,reason,recognize,voucherOf,won,type Decision,type Receipt,type Settings} from './api'
+import {Alert,amounts,Flag,Icon,InfoFields,Month} from './common'
+import {Monthly} from './Monthly'
 import {compareRows,demo,evidence,fingerprint} from './compare'
 import {Inbox} from './Inbox'
+import {OriginalViewer} from './OriginalViewer'
 
 const states:Status[]=['불일치','확인 필요','일치']
 const empty:Scan={merchantName:null,businessNo:null,paidOn:null,approvalNo:null,total:null,taxableSupply:null,exempt:null,vat:null,source:'직접 입력',location:'직접 입력'}
@@ -19,48 +21,13 @@ function queryText(f:Finding){
   return [identityText(f),f.scan?.file,f.scan?.location,f.row?.voucherNo,f.scan?.voucherNo,tables(f),...f.reasons].join(' ').toLowerCase()
 }
 
-function Monthly({month,setMonth}:{month:string;setMonth:(s:string)=>void}){
-  const [summary,set]=useState<Summary>()
-  const [error,fail]=useState('')
-  const [department,filter]=useState('')
-  const [refresh,reload]=useState(0)
-  useEffect(()=>{
-    let live=true
-    set(undefined);fail('')
-    const p=new URLSearchParams({month})
-    if(department)p.set('department',department)
-    api<Summary>('/summary?'+p).then(x=>{if(live)set(x)}).catch(e=>{if(live)fail(reason(e))})
-    return ()=>{live=false}
-  },[month,department,refresh])
-  return <section className="block">
-    <div className="section-title"><h2>월별 경비 집계</h2><div className="actions">
-      <Month month={month} set={m=>{filter('');setMonth(m)}}/><button className="link" onClick={()=>reload(x=>x+1)}><Icon name="reset"/>새로고침</button>
-      <Exports month={month} department={department}/></div></div>
-    <Alert>{error}</Alert>
-    {summary&&<>
-      <div className="metrics panel"><div><small>등록 내역</small><strong>{summary.total.receiptCount}건</strong></div>
-        <div><small>결제 합계</small><strong>{won(summary.total.totalAmount)}</strong></div>
-        <div><small>비용처리 합계</small><strong>{won(summary.total.expenseAmount)}</strong></div></div>
-      <small>총액 미확인 {summary.total.missingTotalCount}건 · 비용 미확인 {summary.total.missingExpenseCount}건은 해당 합계에서 제외합니다.</small>
-      <section className="panel block">
-        <div className="section-title"><h2>부서별</h2>{department&&<button className="link" onClick={()=>filter('')}>전체 부서 보기</button>}</div>
-        <div className="table-scroll"><table><thead><tr><th>부서 선택</th><th>건수</th><th>결제 합계</th><th>비용처리 합계</th></tr></thead>
-          <tbody>{summary.byDepartment.map(d=><tr key={d.department}><td><button className="link" onClick={()=>filter(d.department)}>{d.department}</button></td>
-            <td>{d.count}건</td><td>{won(d.totalAmount)}</td><td>{won(d.expenseAmount)}</td></tr>)}</tbody></table></div>
-        {!summary.byDepartment.length&&<p className="hint">선택한 월에 등록된 내역이 없습니다.</p>}
-      </section>
-      <section className="panel block"><h2>사원별</h2><div className="table-scroll"><table>
-        <thead><tr><th>이름 · 사번</th><th>소속</th><th>건수</th><th>총액</th><th>비용처리 금액</th></tr></thead>
-        <tbody>{summary.byEmployee.map(d=><tr key={d.employeeNo}><td>{d.employeeName} · {d.employeeNo}</td><td>{d.department}</td>
-          <td>{d.count}건</td><td>{won(d.totalAmount)}</td><td>{won(d.expenseAmount)}</td></tr>)}</tbody></table></div></section>
-    </>}
-  </section>
-}
 
 type PanelProps={status:Status;rows:ReturnType<typeof compareRows>;reasons:string[];confirmed:boolean;busy:boolean;onConfirm:()=>void}
 function ComparePanel({status,rows,reasons,confirmed,busy,onConfirm}:PanelProps){
   return <section className="compare block">
-    <div className="section-title"><h3>항목별 대조</h3><small>차액은 ERP에서 영수증을 뺀 값입니다.</small></div>
+    <div className="section-title"><h3>항목별 대조</h3>
+      <button className={confirmed?'btn':'btn primary'} disabled={busy} onClick={onConfirm}><Icon name="check"/>{confirmed?'검토 취소':'검토 완료'}</button></div>
+    <small>차액은 ERP에서 영수증을 뺀 값입니다.</small>
     <div className="table-scroll"><table><thead><tr><th>항목</th><th>영수증</th><th>ERP</th><th>차액</th><th>전표행</th></tr></thead>
       <tbody>{rows.map(r=><tr key={r.label} className={r.equal===false?'different':r.equal===null?'absent':''}>
         <th>{r.label}<small>{r.equal===null?'미확인':r.equal?'일치':'다름'}</small></th>
@@ -68,8 +35,7 @@ function ComparePanel({status,rows,reasons,confirmed,busy,onConfirm}:PanelProps)
       </tr>)}</tbody></table></div>
     <div className="explanation"><Flag value={status}/><div>{reasons.map(r=><p key={r}>{r}</p>)}
       {rows.filter(r=>r.suggestion).map(r=><b key={r.label}>{r.label} 권장값 {r.suggestion}</b>)}</div></div>
-    <div className="actions between"><small>검토 이력만 남기며 ERP에 직접 쓰지 않습니다.</small>
-      <button className={confirmed?'btn':'btn primary'} disabled={busy} onClick={onConfirm}><Icon name="check"/>{confirmed?'검토 취소':'검토 완료'}</button></div>
+    <small>검토 이력만 남기며 ERP에 직접 쓰지 않습니다.</small>
   </section>
 }
 
@@ -195,7 +161,7 @@ export function AdminApp({settings}:{settings:Settings}){
           added++
           const source=registered?'사원 등록 사진 · 로컬 OCR':r.source
           const voucherNo=group||voucherOf(file.name)||(vouchers.length===1?vouchers[0]:null)
-          setScans(prev=>[...prev,{...r,source,voucherNo,employee:registered?{...evidence({...registered,location:''}),merchantName:registered.merchantName}:undefined}])
+          setScans(prev=>[...prev,{...r,source,voucherNo,originalFile:file,employee:registered?{...evidence({...registered,location:''}),merchantName:registered.merchantName}:undefined}])
         })
       }catch(e){if(!stop.signal.aborted)errors.push(file.name+' · '+reason(e))}
     }
@@ -259,7 +225,7 @@ export function AdminApp({settings}:{settings:Settings}){
   const source=f?.scan
   return <>
     <div className="headline">
-      <div><h1>재무 검토</h1><p>영수증과 전표를 거래별로 확인합니다.</p></div>
+      <div><h1>재무 검토</h1><p>{mode} · {settings.provider.enabled?'사내 LLM 수동 검토 가능':'사내 LLM 꺼짐'}</p></div>
       <div className="segmented">
         <button aria-pressed={tab==='compare'} onClick={()=>view('compare')}>전표 대조</button>
         <button aria-pressed={tab==='inbox'} onClick={()=>view('inbox')}>사원 제출함</button>
@@ -335,10 +301,13 @@ export function AdminApp({settings}:{settings:Settings}){
               </div>
               {source&&<>
                 <div className="actions"><small>사업자 {source.businessNo||'미확인'} · {source.city||'지역 미확인'} · 면세 {won(source.exempt)}</small>
+                  {source.originalFile&&<OriginalViewer key={[source.file,source.position,source.fingerprint].join('-')}
+                    file={source.originalFile} position={source.position} title={source.file+' · '+source.location}
+                    comparison={compareRows(f)} voucher={f.row?.voucherNo??undefined}/>}
                   {!editing&&<button className="link" disabled={loading||busy} onClick={()=>edit(source)}>판독값 보완</button>}</div>
                 {!!Object.keys(source.snippets??{}).length&&<div className="proof">{Object.entries(amounts).map(([k,label])=>{
                   const url=source.snippets?.[k as keyof typeof amounts]
-                  return url?<figure key={k}><figcaption>{label}</figcaption><img alt={label+' 원본 부분'} src={url}/></figure>:null
+                  return url?<figure key={k}><figcaption>{label}</figcaption><OriginalViewer title={label} thumbnail={label+' 원본 부분'} src={url}/></figure>:null
                 })}</div>}
                 {source.employee&&<small>사원 입력 · {source.employee.merchantName} · 총액 {won(source.employee.total)} · 부가세 {won(source.employee.vat)}</small>}
                 {source.original&&<details><summary>보완 전 판독값</summary><p>{source.original.merchantName} · {source.original.paidOn} · 총액 {won(source.original.total)} · 과세 {won(source.original.taxableSupply)} · 부가세 {won(source.original.vat)}</p></details>}

@@ -31,3 +31,13 @@ access.json
 *.har
 playwright-report/
 test-results/
+*.heic
+*.bmp
+*.tiff
+*.tif
+*.xlsm
+*.db
+*.db-journal
+*.ndjson
+*.jsonl
+*.mp4

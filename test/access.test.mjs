@@ -45,6 +45,20 @@ async function setup(t){
   return {call,login,navigate,restart:async()=>{await app.close();await start()}}
 }
 
+test('복합 증빙의 원본 확인은 인증된 관리자에게만 허용한다',async t=>{
+  const {call,login}=await setup(t)
+  const admin=await login(),employee=await login('1001')
+  const file={method:'POST',body:Buffer.from('synthetic')}
+  const url='/preview?format=pdf&position=1'
+  assert.equal((await call('/api'+url,file)).status,401)
+  assert.equal((await employee(url,file)).status,403)
+  assert.equal((await admin(url)).status,405)
+  assert.equal((await admin('/preview?format=png&position=1',file)).status,415)
+  for(const value of ['01','0','-1','1.5','101','1e1','']){
+    assert.equal((await admin('/preview?format=pdf&position='+value,file)).status,422)
+  }
+})
+
 test('비로그인·위조한 관리자 권한·다른 출처·로그아웃을 서버에서 거절한다',async t=>{
   const {call,login,navigate}=await setup(t)
   assert.equal(await navigate('/api/session'),403)
@@ -177,4 +191,48 @@ test('모의 지연 중 두 번째 모델 호출을 전송하지 않는다',asyn
   await assert.rejects(ai.check(request),{status:429})
   release(example())
   assert.equal((await first).status,'inconsistent')
+})
+
+test('현장 모델의 잘못된 JSON, 인증 거부, 모델 전환 실패는 재전송 없이 입력을 보존한다',async()=>{
+  const before=JSON.stringify(request)
+  let calls=0
+  for(const response of [Response.json({choices:[{message:{content:'{bad'}}]}),new Response(null,{status:401})]){
+    const ai=provider({env:local,send:async()=>{calls++;return response}})
+    await assert.rejects(ai.check(request),{status:503})
+  }
+  const invalid=provider({env:{...local,KHUDDAK_LLM_MODEL:'unsupported'},send:async()=>{calls++;return example()}})
+  await assert.rejects(invalid.check(request),{status:403})
+  assert.equal(calls,2)
+  assert.equal(JSON.stringify(request),before)
+})
+test('OCR 공통 필드와 비활성 외부 연결은 0과 미인식, 원본 위치를 보존한다',async()=>{
+  const {recognition}=await import('../integration/recognition.ts')
+  let calls=0
+  const ai=recognition({},async()=>{calls++;return {}})
+  const r=ai.local({total:16000,vat:0,location:'2쪽',approvalNo:'0008',erp:{taxableSupply:999}})
+  assert.deepEqual([r.vat,r.expenseAmount,r.taxableSupply,r.location,r.approvalNo],[0,16000,null,'2쪽','0008'])
+  assert.ok(r.missing.includes('taxableSupply'))
+  await assert.rejects(ai.synthetic(new Uint8Array()),{status:403})
+  assert.equal(calls,0)
+})
+
+test('평가 모드와 제출 모드 분리, 외부 합성 어댑터는 승인과 범위 모두 필요',async()=>{
+  const {recognition}=await import('../integration/recognition.ts')
+  let calls=0
+  const fixture=async()=>{calls++;return {total:16000,vat:1000,city:'서울시'}}
+  const config={KHUDDAK_EXTERNAL_SCOPE:'synthetic',KHUDDAK_EXTERNAL_APPROVED:'1'}
+  for(const env of [{...config,KHUDDAK_EXTERNAL_SCOPE:''},{...config,KHUDDAK_EXTERNAL_APPROVED:'0'},
+    {...config,KHUDDAK_PROFILE:'evaluation'},{...config,KHUDDAK_FINAL_EVALUATION:'1'}]){
+    await assert.rejects(recognition(env,fixture).synthetic(new Uint8Array()),{status:403})
+  }
+  assert.equal(calls,0)
+  const row=await recognition(config,fixture).synthetic(new Uint8Array([1]))
+  assert.deepEqual([row.provider,row.expenseAmount,row.city],['EXTERNAL_API',15000,'서울시'])
+  assert.equal(calls,1)
+  for(const profile of ['local','submission']){
+    const api=recognition({...local,KHUDDAK_PROFILE:profile},undefined,async()=>{calls++;return example()})
+    assert.equal(api.describe().enabled,false)
+    await assert.rejects(api.check(request),{status:403})
+  }
+  assert.equal(calls,1)
 })

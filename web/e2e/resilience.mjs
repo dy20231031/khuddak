@@ -14,7 +14,7 @@ const dir=mkdtempSync(join(tmpdir(),'khuddak-resilience-'))
 const codes={admin:randomUUID(),employees:{'1001':randomUUID()}}
 const errors=[]
 let sent=0,browser,host
-const service=createService({dataDir:dir,codes,
+const service=createService({dataDir:dir,codes,assets:process.env.KHUDDAK_TEST_ASSETS,
   env:{KHUDDAK_LLM_PROVIDER:'off',KHUDDAK_FINAL_EVALUATION:'0'},
   send:async()=>{sent++;throw new Error('Provider calls are forbidden in this rehearsal')}
 })
@@ -73,6 +73,10 @@ async function employee(){
       photos.push(req.postDataBuffer())
       if(photos.length===1)return route.fulfill({status:200,contentType:'application/x-ndjson',body:''})
       if(photos.length===2)return route.abort('internetdisconnected')
+      if(photos.length===4)return route.fulfill({status:200,contentType:'application/x-ndjson',body:[
+        {type:'receipt',receipt:{merchantName:'덮어쓰기 금지',total:999,vat:1000,approvalNo:'12345678'}},
+        {type:'done',count:1}
+      ].map(x=>JSON.stringify(x)+'\n').join('')})
       await release.promise
       return route.abort('aborted')
     }
@@ -94,9 +98,9 @@ async function employee(){
   assert.ok(original[0].startsWith('blob:')&&original[1]>0&&original[2]>0)
   await click(p,'직접 입력')
   await fill(p,details)
-  async function retained(){
+  async function retained(origin='직접 입력'){
     await see(p,'영수증 정보')
-    await see(p,'직접 입력')
+    await see(p,origin)
     await check(p,details)
     assert.deepEqual(await photo(p,'영수증 원본'),original)
   }
@@ -123,6 +127,13 @@ async function employee(){
   assert.ok(photos[0]?.length>0&&photos.every(data=>data.equals(photos[0])))
   assert.equal(await p.getByRole('alert').count(),0)
   mark('OCR 응답 대기 중 직접 입력으로 전환')
+  await field(p,'승인번호').fill('')
+  await field(p,'부가세').fill('0')
+  await click(p,'빈칸만 로컬 OCR 재시도')
+  await see(p,'합성 사진 · 로컬 OCR 판독')
+  await check(p,{...details,'승인번호':'12345678','부가세':'0'})
+  await fill(p,details)
+  mark('OCR 재시도 시 빈 승인번호만 보완하고 입력값과 실제 0원 보존')
 
   await click(p,'사용 정보 입력')
   const purpose={'계정과목':'SYN-EXP-01','계정세목':'SYN-EXP-01-01','프로젝트':'SYN-PRJ-001'}
@@ -138,7 +149,7 @@ async function employee(){
   assert.ok(await confirm.isChecked())
   assert.deepEqual(await photo(p,'영수증 원본'),original)
   await click(p,'금액 확인')
-  await retained()
+  await retained('합성 사진 · 로컬 OCR 판독')
   await click(p,'사용 정보 입력')
   assert.equal(writes.length,1)
   assert.equal(writes[0].status,201)
