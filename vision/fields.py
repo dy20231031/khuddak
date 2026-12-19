@@ -131,6 +131,38 @@ def locate_city(text):
     return m[1] if m and '일시' not in m[1] else None
 
 
+def recover_labels(image, words, read_line):
+    """Read the printed label next to a detached price without guessing a missing amount."""
+    if not read_line or not words:
+        return words
+    labels = []
+    for row in lines(words):
+        word = row[-1]
+        if word.left < .47 * image.width or word.y < .15 * image.height:
+            continue
+        if not re.fullmatch(r'[₩￦\d\s.,]+원?', word.text) or money(word.text) is None:
+            continue
+        key = compact(row_text(row[:-1]))
+        if len(key) > 12 or any(re.search(pattern, key) for _, pattern in LABELS):
+            continue
+        if CARD.search(key) or re.search(r'\d{3}|수량|번호|일시|카드|고객|현금|전화', key):
+            continue
+        if len(row) > 1 and word.left - row[-2].right < image.width * .12:
+            continue
+        top, bottom = max(0, word.top), min(image.height, word.bottom)
+        if bottom <= top:
+            continue
+        right = min(int(image.width * .64), word.left - 4)
+        label, score = read_line(image.crop((0, top, right, bottom)))
+        text = compact(label)
+        if score >= .82 and len(text) <= 11 and not re.search(r'\d|번호|[A-Z]{5,}', text) and any(
+                re.search(pattern, text) for _, pattern in LABELS):
+            labels.append(Word(label, score, max(0, right-2), top, right, bottom))
+        if len(labels) >= 8:
+            break
+    return [*words, *labels]
+
+
 def extract(words):
     values = {k: None for k in ('businessNo', 'merchantName', 'paidOn', 'approvalNo', 'city', *KEYS)}
     amounts = {k: [] for k in KEYS}

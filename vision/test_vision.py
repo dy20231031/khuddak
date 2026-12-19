@@ -2,7 +2,7 @@ import io
 import unittest
 import zipfile
 from PIL import Image
-from fields import Word, extract, business, money
+from fields import Word, extract, business, money, recover_labels
 from layout import split
 from documents import pictures, DocumentError
 from worker import crops
@@ -47,6 +47,14 @@ class OCRTests(unittest.TestCase):
         result, _ = extract(words(sample + [('결제금액', '17,000')]))
         self.assertIn('warning', result)
         self.assertIn('warning', extract([])[0])
+
+    def test_missing_printed_label_requires_visible_evidence(self):
+        ws = [Word('5,000원', .99, 340, 180, 430, 220)]
+        paper = Image.new('RGB', (480, 400), 'white')
+        for answer, expected in [(('면세금액', .97), 5000), (('면세금액', .30), None),
+                                 (('카드번호', .99), None), (('', .99), None)]:
+            recovered = recover_labels(paper, ws, lambda _: answer)
+            self.assertEqual(extract(recovered)[0]['exempt'], expected)
 
     def test_document_formats(self):
         photo = io.BytesIO()
