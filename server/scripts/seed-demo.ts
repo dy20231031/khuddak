@@ -4,6 +4,7 @@ import { fileURLToPath } from 'node:url'
 
 export const DEFAULT_BASE_URL = 'http://127.0.0.1:8787'
 export const DEFAULT_MONTH = '2026-12'
+export const DEFAULT_TIMEOUT_MS = 5000
 
 type InternalCompanionInput = {
   type: 'internal'
@@ -19,7 +20,7 @@ type DemoReceiptInput = {
   employeeNo: string
   merchantName: string
   businessNo: string
-  paidOn: string
+  paidDay: 19 | 20 | 21
   approvalNo: string | null
   total: number
   taxableSupply: number
@@ -43,6 +44,8 @@ export type DemoReceiptRecord = Record<string, unknown>
 export type SeedDemoOptions = {
   baseUrl?: string
   month?: string
+  /** 요청당 타임아웃(ms). 기본값 5000ms, 0이면 비활성화한다. */
+  timeoutMs?: number
   fetchImpl?: typeof fetch
 }
 
@@ -56,7 +59,7 @@ const DEMO_RECEIPTS: readonly DemoReceiptInput[] = [
     employeeNo: '1001',
     merchantName: '합성 가맹점 A',
     businessNo: '000-00-00000',
-    paidOn: '2026-12-19',
+    paidDay: 19,
     approvalNo: '00001001',
     total: 16000,
     taxableSupply: 10000,
@@ -74,7 +77,7 @@ const DEMO_RECEIPTS: readonly DemoReceiptInput[] = [
     employeeNo: '1001',
     merchantName: '합성 가맹점 B',
     businessNo: '123-45-67890',
-    paidOn: '2026-12-20',
+    paidDay: 20,
     approvalNo: '00001007',
     total: 16000,
     taxableSupply: 15000,
@@ -89,7 +92,7 @@ const DEMO_RECEIPTS: readonly DemoReceiptInput[] = [
     employeeNo: '2003',
     merchantName: '합성 가맹점 C',
     businessNo: '111-22-33333',
-    paidOn: '2026-12-21',
+    paidDay: 21,
     approvalNo: null,
     total: 5000,
     taxableSupply: 5000,
@@ -97,6 +100,78 @@ const DEMO_RECEIPTS: readonly DemoReceiptInput[] = [
     vat: 0,
   },
 ]
+
+function isValidCalendarDate(value: string): boolean {
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(value)
+  if (!match) return false
+  const year = Number(match[1])
+  const month = Number(match[2])
+  const day = Number(match[3])
+  const date = new Date(0)
+  date.setUTCHours(0, 0, 0, 0)
+  date.setUTCFullYear(year, month - 1, day)
+  return (
+    date.getUTCFullYear() === year &&
+    date.getUTCMonth() === month - 1 &&
+    date.getUTCDate() === day
+  )
+}
+
+function resolveMonth(value: string | undefined): string {
+  const month = value ?? DEFAULT_MONTH
+  if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(month)) {
+    throw new Error(`month는 YYYY-MM 형식의 실제 월이어야 합니다: ${month}`)
+  }
+  for (const day of ['19', '20', '21']) {
+    const paidOn = `${month}-${day}`
+    if (!isValidCalendarDate(paidOn)) {
+      throw new Error(`month에서 실제 달력 날짜를 만들 수 없습니다: ${paidOn}`)
+    }
+  }
+  return month
+}
+
+function resolveTimeoutMs(value: number | undefined): number {
+  const timeoutMs = value ?? DEFAULT_TIMEOUT_MS
+  if (typeof timeoutMs !== 'number' || !Number.isFinite(timeoutMs) || timeoutMs < 0) {
+    throw new Error('timeoutMs는 0 이상의 유한한 숫자여야 합니다.')
+  }
+  return timeoutMs
+}
+
+function demoReceiptsForMonth(month: string): DemoReceiptInput[] {
+  return DEMO_RECEIPTS.map(({ paidDay, ...receipt }) => ({
+    ...receipt,
+    paidOn: `${month}-${String(paidDay).padStart(2, '0')}`,
+  }))
+}
+
+function isAbortLikeError(error: unknown): boolean {
+  return error instanceof Error && (error.name === 'TimeoutError' || error.name === 'AbortError')
+}
+
+function timeoutError(context: string, timeoutMs: number, cause: unknown): Error {
+  const error = new Error(`${context}: 요청 시간 초과 (${timeoutMs}ms)`, { cause })
+  error.name = 'TimeoutError'
+  return error
+}
+
+async function requestWithTimeout(
+  fetchImpl: typeof fetch,
+  url: string,
+  init: RequestInit,
+  context: string,
+  timeoutMs: number,
+): Promise<Response> {
+  const requestInit: RequestInit =
+    timeoutMs > 0 ? { ...init, signal: AbortSignal.timeout(timeoutMs) } : init
+  try {
+    return await fetchImpl(url, requestInit)
+  } catch (error) {
+    if (timeoutMs > 0 && isAbortLikeError(error)) throw timeoutError(context, timeoutMs, error)
+    throw error
+  }
+}
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
@@ -135,7 +210,7 @@ async function readErrorBody(response: Response): Promise<string> {
   return '(응답 본문 없음)'
 }
 
-async function readJson(response: Response, context: string): Promise<unknown> {
+async function readJson(response: Response, context: string, timeoutMs: number): Promise<unknown> {
   if (!responseIsOk(response)) {
     throw new Error(`${context}: HTTP ${response.status} ${await readErrorBody(response)}`)
   }
@@ -148,12 +223,17 @@ async function readJson(response: Response, context: string): Promise<unknown> {
     if (typeof response.json === 'function') return await response.json()
     throw new Error('응답 본문을 읽을 수 없습니다.')
   } catch (error) {
+    if (timeoutMs > 0 && isAbortLikeError(error)) throw timeoutError(context, timeoutMs, error)
     const detail = error instanceof Error ? error.message : String(error)
     throw new Error(`${context}: 성공 응답의 JSON을 해석할 수 없습니다 (${detail})`, { cause: error })
   }
 }
 
-async function readOptionalJson(response: Response, context: string): Promise<unknown | undefined> {
+async function readOptionalJson(
+  response: Response,
+  context: string,
+  timeoutMs: number,
+): Promise<unknown | undefined> {
   if (!responseIsOk(response)) {
     throw new Error(`${context}: HTTP ${response.status} ${await readErrorBody(response)}`)
   }
@@ -163,7 +243,8 @@ async function readOptionalJson(response: Response, context: string): Promise<un
       return text.trim() ? JSON.parse(text) : undefined
     }
     if (typeof response.json === 'function') return await response.json()
-  } catch {
+  } catch (error) {
+    if (timeoutMs > 0 && isAbortLikeError(error)) throw timeoutError(context, timeoutMs, error)
     // A 2xx registration already succeeded; the fixture still identifies what was created.
   }
   return undefined
@@ -178,15 +259,19 @@ export async function seedDemo(options: SeedDemoOptions = {}): Promise<SeedDemoR
   const baseUrl = rawBaseUrl.trim().replace(/\/+$/, '')
   if (!baseUrl) throw new Error('baseUrl이 비어 있습니다.')
 
-  const month = options.month ?? DEFAULT_MONTH
-  if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(month)) {
-    throw new Error(`month는 YYYY-MM 형식이어야 합니다: ${month}`)
-  }
+  const month = resolveMonth(options.month)
+  const timeoutMs = resolveTimeoutMs(options.timeoutMs)
 
   const fetchImpl = options.fetchImpl ?? fetch
   const listUrl = `${baseUrl}/api/receipts?${new URLSearchParams({ month }).toString()}`
-  const listResponse = await fetchImpl(listUrl, { method: 'GET' })
-  const listPayload = await readJson(listResponse, '기존 영수증 조회 실패')
+  const listResponse = await requestWithTimeout(
+    fetchImpl,
+    listUrl,
+    { method: 'GET' },
+    '기존 영수증 조회 실패',
+    timeoutMs,
+  )
+  const listPayload = await readJson(listResponse, '기존 영수증 조회 실패', timeoutMs)
   if (!isRecord(listPayload) || !Array.isArray(listPayload.items)) {
     throw new Error('기존 영수증 조회 실패: 응답에 items 배열이 없습니다.')
   }
@@ -198,8 +283,9 @@ export async function seedDemo(options: SeedDemoOptions = {}): Promise<SeedDemoR
 
   const created: DemoReceiptRecord[] = []
   const skipped: DemoReceiptRecord[] = []
+  const receipts = demoReceiptsForMonth(month)
 
-  for (const receipt of DEMO_RECEIPTS) {
+  for (const receipt of receipts) {
     const identity = receiptIdentity(receipt)
     const existing = known.get(identity)
     if (existing) {
@@ -207,12 +293,19 @@ export async function seedDemo(options: SeedDemoOptions = {}): Promise<SeedDemoR
       continue
     }
 
-    const response = await fetchImpl(`${baseUrl}/api/receipts`, {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify(receipt),
-    })
-    const payload = await readOptionalJson(response, `${receipt.merchantName} 등록 실패`)
+    const context = `${receipt.merchantName} 등록 실패`
+    const response = await requestWithTimeout(
+      fetchImpl,
+      `${baseUrl}/api/receipts`,
+      {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify(receipt),
+      },
+      context,
+      timeoutMs,
+    )
+    const payload = await readOptionalJson(response, context, timeoutMs)
     const storedReceipt =
       isRecord(payload) && isRecord(payload.receipt)
         ? payload.receipt
@@ -227,11 +320,30 @@ export async function seedDemo(options: SeedDemoOptions = {}): Promise<SeedDemoR
 type CliOptions = {
   baseUrl: string
   month: string
+  timeoutMs: number
+  help: boolean
 }
+
+const HELP_TEXT = `사용법: node --disable-warning=ExperimentalWarning --experimental-strip-types scripts/seed-demo.ts [옵션]
+
+합성 영수증 3건(월의 19일·20일·21일)을 실제 HTTP API로 등록합니다.
+같은 월에 이미 같은 식별키의 영수증이 있으면 건너뜁니다.
+
+옵션:
+  --base-url <URL>      서버 주소 (기본값: KHUDDAK_BASE_URL 또는 ${DEFAULT_BASE_URL})
+  --month <YYYY-MM>     시드할 월 (기본값: ${DEFAULT_MONTH})
+  --timeout-ms <ms>     요청당 타임아웃(ms), 0이면 비활성화 (기본값: ${DEFAULT_TIMEOUT_MS})
+  -h, --help            이 도움말을 출력하고 네트워크 요청 없이 종료
+`
 
 function parseCliOptions(argv: string[], env: Record<string, string | undefined>): CliOptions {
   let baseUrl = env.KHUDDAK_BASE_URL?.trim() || DEFAULT_BASE_URL
   let month = DEFAULT_MONTH
+  let timeoutMs = DEFAULT_TIMEOUT_MS
+
+  if (argv.includes('--help') || argv.includes('-h')) {
+    return { baseUrl, month, timeoutMs, help: true }
+  }
 
   for (let index = 0; index < argv.length; index += 1) {
     const arg = argv[index]
@@ -261,10 +373,31 @@ function parseCliOptions(argv: string[], env: Record<string, string | undefined>
       month = value
       continue
     }
+    if (arg === '--timeout-ms') {
+      const value = argv[index + 1]
+      if (value === undefined || value === '') throw new Error('--timeout-ms 값이 필요합니다.')
+      timeoutMs = parseCliTimeoutMs(value)
+      index += 1
+      continue
+    }
+    if (arg.startsWith('--timeout-ms=')) {
+      const value = arg.slice('--timeout-ms='.length)
+      if (!value) throw new Error('--timeout-ms 값이 필요합니다.')
+      timeoutMs = parseCliTimeoutMs(value)
+      continue
+    }
     throw new Error(`알 수 없는 인자입니다: ${arg}`)
   }
 
-  return { baseUrl, month }
+  return { baseUrl, month, timeoutMs, help: false }
+}
+
+function parseCliTimeoutMs(value: string): number {
+  const timeoutMs = Number(value)
+  if (!Number.isFinite(timeoutMs) || timeoutMs < 0) {
+    throw new Error(`--timeout-ms는 0 이상의 숫자여야 합니다: ${value}`)
+  }
+  return timeoutMs
 }
 
 /**
@@ -275,7 +408,15 @@ export async function main(
   env: Record<string, string | undefined> = process.env,
 ): Promise<SeedDemoResult> {
   const options = parseCliOptions(argv, env)
-  const result = await seedDemo({ baseUrl: options.baseUrl, month: options.month })
+  if (options.help) {
+    console.log(HELP_TEXT)
+    return { created: [], skipped: [] }
+  }
+  const result = await seedDemo({
+    baseUrl: options.baseUrl,
+    month: options.month,
+    timeoutMs: options.timeoutMs,
+  })
   console.log(`생성 ${result.created.length}건, 건너뜀 ${result.skipped.length}건 (${options.month})`)
   return result
 }
