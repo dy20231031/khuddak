@@ -2,7 +2,8 @@ import {test} from 'node:test'
 import assert from 'node:assert/strict'
 import {execFileSync} from 'node:child_process'
 import {request} from 'node:https'
-import {createServer} from 'node:net'
+import {connect,createServer} from 'node:net'
+import {once} from 'node:events'
 import {readFileSync,mkdtempSync,mkdirSync,rmSync,writeFileSync} from 'node:fs'
 import {join} from 'node:path'
 import {tmpdir} from 'node:os'
@@ -133,7 +134,36 @@ test('임시 TLS 직접 연결로 PC·모바일 동일 세션 범위 및 재시�
   const ref='a'.repeat(64)
   const decision=await call('/api/reviews',{cookie:admin,body:{ref,confirmed:true,previous:null}})
   assert.equal(decision.status,200)
-  await srv.close()
+  // A preconnect sends no TLS handshake. A separate upload must still complete
+  // when shutdown begins, even if its body arrives after the idle grace period.
+  const idle=connect(Number(port),host)
+  await once(idle,'connect')
+  const pending=request({hostname:host,port,path:'/api/reviews/query',method:'POST',
+    servername:'localhost',ca:readFileSync(cert),agent:false,headers:{
+      Host:new URL(origin).host,Origin:origin,Cookie:admin,'Content-Type':'application/json',Expect:'100-continue'}})
+  const body=JSON.stringify({refs:[ref]})
+  const continued=once(pending,'continue')
+  pending.flushHeaders()
+  await continued
+  const reply=once(pending,'response')
+  let expired=false
+  const cutoff=setTimeout(()=>{expired=true;idle.destroy();pending.destroy()},7000)
+  try{
+    const stopping=srv.close()
+    await new Promise(done=>setTimeout(done,1200))
+    pending.end(body)
+    const [response]=await reply
+    assert.equal(response.statusCode,200)
+    const chunks=[]
+    for await(const chunk of response)chunks.push(chunk)
+    assert.deepEqual(JSON.parse(Buffer.concat(chunks).toString()).items,[decision.json])
+    await stopping
+    assert.equal(expired,false,'unopened TLS connection blocked the restart')
+  }finally{
+    clearTimeout(cutoff)
+    idle.destroy()
+    pending.destroy()
+  }
   await start(env)
   assert.equal((await call('/api/receipts',{cookie:pc})).status,401)
   const employee=await login('1001')
