@@ -18,12 +18,30 @@ def identity(words):
     # A faint scan can lose the date or part of the registration number.
     # Require an actual price as well as merchant and card transaction evidence.
     merchant = business_no or ('사업자' in text and money)
-    return (merchant and '카드' in text and (money or '신용' in text)
-            and any(re.search(r'(?<!\d)\d{1,3}[,.]\d{3}(?!\d)', w.text) for w in words))
+    price = any(re.search(r'(?<!\d)\d{1,3}[,.]\d{3}(?!\d)', w.text) for w in words)
+    if merchant and '카드' in text and (money or '신용' in text) and price:
+        return True
+    # A sideways scan often loses registration labels. Keep distinct product
+    # and payment blocks without interpreting a reference as a business ID.
+    if not (sideways(words) and '신용' in text and '카드' in text):
+        return False
+    references = {w.text.strip() for w in words if re.fullmatch(r'\d{7,12}', w.text.strip())}
+    return len(references) >= 2 and ((date and '상품' in text) or (price and len(words) >= 18))
 
 
 def sideways(words):
     return sum(w.height > 1.2 * (w.right - w.left) for w in words) > len(words) / 2
+
+
+def header_angle(words):
+    if not sideways(words):
+        return None
+    header = [w.x for w in words if business(w.text) or '사업자' in compact(w.text)]
+    if not header:
+        header = [w.x for w in words if parse_date(w.text)]
+    if not header:
+        return None
+    return 90 if median(header) >= median(w.x for w in words) else 270
 
 
 def separate_transactions(left, right, horizontal, narrow):
@@ -129,6 +147,10 @@ def regions(image, read, multi=True):
                 break
     boxes = (0, 0, im.width, im.height)
     groups = split(words, boxes) if multi else [(words, boxes)]
+    angles = [header_angle(items) for items, _ in groups]
+    known = [a for a in angles if a]
+    # Only borrow a rotation when at least two independently oriented slips agree.
+    shared = known[0] if len(known) >= 2 and len(set(known)) == 1 else None
     for index, (items, rect) in enumerate(groups, 1):
         if len(groups) == 1:
             yield im, items, ''
@@ -138,8 +160,8 @@ def regions(image, read, multi=True):
             # Keep label/value pairs on one line for extraction. The merchant
             # block usually heads the slip. Reorient before the existing OCR pass.
             if sideways(items):
-                header = [w.x for w in items if business(w.text) or '사업자' in compact(w.text)]
-                if header:
-                    crop = crop.rotate(90 if median(header) >= median(w.x for w in items) else 270, expand=True)
+                angle = angles[index - 1] or shared
+                if angle:
+                    crop = crop.rotate(angle, expand=True)
             suffix = f' · 영역 {index} ({rect[0]*100//im.width}%, {rect[1]*100//im.height}%)'
             yield crop, read(crop), suffix

@@ -141,8 +141,10 @@ def row_registrations(row, previous=()):
 # Only take text after a merchant label or a distinctive business heading.
 # A neighboring name on a cardholder/representative row is never a fallback.
 MERCHANT = re.compile(
-    r'^[\[(【]?\s*(?:상\s*호(?:\s*명)?|가\s*맹\s*점(?:\s*명)?|매\s*장\s*명|'
-    r'지?\s*점\s*명|거래처(?:명)?|판매점(?:명)?|업체명|점포명|사업장명|법인명)'
+    r'^[\[(【]?\s*(?:(?:(?:판매자|판매처|공급자|가맹점|매출처)\s*)?상\s*호(?:\s*명)?|'
+    r'(?:주문|구매|결제|이용|방문|사용)\s*매장(?:명)?(?=\s*[:：])|'
+    r'가\s*맹\s*점(?:\s*명)?|매\s*장\s*명|지?\s*점\s*명|거래처(?:명)?|판매점(?:명)?|'
+    r'업체명|점포명|상점명|사업장명|사업자명|법인명)'
     r'\s*[\])】]?\s*[:：]?\s*')
 CONTACT = re.compile(
     r'대표(?:자)?|사업자(?:등록)?(?:번호)?|소재지|주소|연락처|(?:전화|휴대폰)(?:번호)?|'
@@ -163,6 +165,10 @@ def store_name(text, near_top):
     label = MERCHANT.match(normalized)
     body = normalized[label.end():] if label else normalized
     value = CONTACT.split(body, 1)[0].strip(" :-|/[]")
+    # A terminal outlet code can follow a branch heading. Never strip an
+    # arbitrary ID from a name or interpret a code as the name itself.
+    if near_top and not label and re.fullmatch(r'[가-힣A-Za-z() ]{3,32}점\s*\d{4,6}', value):
+        value = re.sub(r'\s*\d+$', '', value)
     if not label and (not near_top or not HEADING.search(value)):
         return None
     key = compact(value)
