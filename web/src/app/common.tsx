@@ -32,7 +32,7 @@ export function Alert({children,ok=false}:{children:ReactNode;ok?:boolean}){
   return <div className={ok?'notice ok':'notice'} role={ok?'status':'alert'}><Icon name={ok?'check':'warning'}/><span>{children}</span></div>
 }
 export function Flag({value}:{value:string}){
-  return <span className={'flag '+(['일치','등록 완료','검토 완료'].includes(value)?'good':value==='불일치'?'bad':value==='확인 필요'?'wait':'info')}>{value}</span>
+  return <span className={'flag '+(['일치','등록 완료','검토 완료','승인 완료'].includes(value)?'good':value==='불일치'?'bad':['확인 필요','보완 요청'].includes(value)?'wait':'info')}>{value}</span>
 }
 export function useObjectURL(file?:File){
   const [url,set]=useState('')

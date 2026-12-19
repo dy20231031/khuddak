@@ -3,6 +3,7 @@ import {reconcile,type Finding,type Line,type Scan,type Status} from '../core/le
 import {api,checked,monthNow,post,readERP,reason,recognize,voucherOf,won,type Decision,type Receipt,type Settings,type Summary} from './api'
 import {Alert,amounts,Exports,Flag,Icon,InfoFields,Month} from './common'
 import {compareRows,demo,evidence,fingerprint} from './compare'
+import {Inbox} from './Inbox'
 
 const states:Status[]=['불일치','확인 필요','일치']
 const empty:Scan={merchantName:null,businessNo:null,paidOn:null,approvalNo:null,total:null,taxableSupply:null,exempt:null,vat:null,source:'직접 입력',location:'직접 입력'}
@@ -95,7 +96,7 @@ function Onsite({finding:f}:{finding:Finding}){
 }
 
 export function AdminApp({settings}:{settings:Settings}){
-  const [tab,view]=useState<'compare'|'summary'>('compare')
+  const [tab,view]=useState<'compare'|'summary'|'inbox'>('compare')
   const [month,setMonth]=useState(monthNow)
   const [scans,setScans]=useState<Scan[]>([])
   const [lines,setLines]=useState<Line[]>([])
@@ -261,10 +262,11 @@ export function AdminApp({settings}:{settings:Settings}){
       <div><h1>재무 검토</h1><p>영수증과 전표를 거래별로 확인합니다.</p></div>
       <div className="segmented">
         <button aria-pressed={tab==='compare'} onClick={()=>view('compare')}>전표 대조</button>
+        <button aria-pressed={tab==='inbox'} onClick={()=>view('inbox')}>사원 제출함</button>
         <button aria-pressed={tab==='summary'} onClick={()=>view('summary')}>월별 집계</button>
       </div>
     </div>
-    {tab==='summary'?<Monthly month={month} setMonth={setMonth}/>:<>
+    {tab==='summary'?<Monthly month={month} setMonth={setMonth}/>:tab==='inbox'?<Inbox month={month} setMonth={setMonth}/>:<>
       <section className="panel import block">
         <div className="section-title">
           <div className="actions"><h2>대조 자료</h2><Flag value={mode}/></div>

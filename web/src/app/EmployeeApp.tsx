@@ -1,6 +1,6 @@
 import {useEffect,useRef,useState} from 'react'
 import {CaptureScreen,EmployeeHome,ReceiptCard,type EmployeeReceipt} from '../ui'
-import {api,demoPhoto,monthNow,post,readPhoto,reason,recognize,won,
+import {api,demoPhoto,monthNow,post,readPhoto,reason,recognize,won,stateName,
   type Account,type Draft,type Employee,type Project,type Receipt,type Settings} from './api'
 import {Alert,Exports,Flag,Icon,InfoFields,Month,unbalanced,useObjectURL} from './common'
 import type {Scan} from '../core/ledger'
@@ -8,8 +8,10 @@ import type {Scan} from '../core/ledger'
 type Stage='home'|'history'|'photo'|'amount'|'usage'
 const blank=(employeeNo:string):Draft=>({employeeNo,merchantName:'',businessNo:null,paidOn:null,approvalNo:null,
   total:null,taxableSupply:null,exempt:null,vat:null,projectId:null,purposeAccount:null,purposeSubAccount:null,companions:[]})
-const needsCheck=(r:Draft)=>r.vat===null||r.total===null||r.taxableSupply===null||!r.approvalNo||!r.purposeAccount||!r.projectId||unbalanced(r)
-const card=(r:Receipt):EmployeeReceipt=>({id:r.id,merchant:r.merchantName,paidOn:r.paidOn,total:r.total,status:needsCheck(r)?'확인 필요':'등록 완료'})
+const needsCheck=(r:Receipt)=>r.workflow?.state==='returned'||r.workflow?.state!=='approved'&&
+  (r.vat===null||r.total===null||r.taxableSupply===null||!r.approvalNo||!r.purposeAccount||!r.projectId||unbalanced(r))
+const card=(r:Receipt):EmployeeReceipt=>({id:r.id,merchant:r.merchantName,paidOn:r.paidOn,total:r.total,
+  status:r.workflow?.state==='returned'?'보완 요청':needsCheck(r)?'확인 필요':stateName(r)})
 function toDraft(r:Receipt){
   const result=blank(r.employeeNo)
   for(const field of Object.keys(result) as (keyof Draft)[])Object.assign(result,{[field]:r[field]})
@@ -42,6 +44,10 @@ export function EmployeeApp({user,settings}:{user:Employee;settings:Settings}){
   const locked=useRef(false),key=useRef(crypto.randomUUID())
   const image=useObjectURL(file)
   const preview=image||editing?.image?.url
+  const approved=editing?.workflow?.state==='approved'
+  const returned=editing?.workflow?.state==='returned'
+  const version=editing?.workflow?.version
+  const versionHeaders:Record<string,string>=version?{'X-Receipt-Version':String(version)}:{}
   const pending=rows.filter(needsCheck)
   const total=rows.reduce((n,r)=>n+(r.total??0),0)
   const missing=rows.filter(r=>r.total===null).length
@@ -57,6 +63,19 @@ export function EmployeeApp({user,settings}:{user:Employee;settings:Settings}){
       .catch(e=>{if(active){setRows([]);setError(reason(e))}}).finally(()=>{if(active)setLoading(false)})
     return ()=>{active=false}
   },[month,refresh])
+  useEffect(()=>{
+    if(stage!=='home'&&stage!=='history')return
+    let active=true
+    const refreshList=()=>{
+      if(document.hidden)return
+      api<{items:Receipt[]}>('/receipts?month='+month)
+        .then(r=>{if(active)setRows(r.items)})
+        .catch(()=>{})
+    }
+    const timer=window.setInterval(refreshList,12000)
+    window.addEventListener('focus',refreshList)
+    return ()=>{active=false;window.clearInterval(timer);window.removeEventListener('focus',refreshList)}
+  },[month,stage,refresh])
   useEffect(()=>{
     let active=true
     Promise.all([api<{items:Employee[]}>('/lookups/employees'),api<{items:Account[]}>('/lookups/accounts'),api<{items:Project[]}>('/lookups/projects')])
@@ -136,14 +155,14 @@ export function EmployeeApp({user,settings}:{user:Employee;settings:Settings}){
     const payload={...draft,companions:draft.companions.map(c=>c.type==='internal'?{type:c.type,employeeNo:c.employeeNo}:c)}
     locked.current=true;setWorking(true);setError('')
     try{
-      if(editing)await api('/receipts/'+editing.id,post(payload,'PATCH'))
+      if(editing)await api('/receipts/'+editing.id,{...post(payload,'PATCH'),headers:{'Content-Type':'application/json',...versionHeaders}})
       else{
         const form=new FormData()
         form.set('metadata',JSON.stringify(payload))
         if(file)form.set('image',file,'receipt.'+file.name.split('.').pop())
         await api('/receipts',{method:'POST',headers:{'Idempotency-Key':key.current},body:form})
       }
-      const message=editing?'변경한 내역을 저장했습니다.':'영수증을 등록했습니다.'
+      const message=returned?'보완한 영수증을 다시 제출했습니다.':editing?'변경한 내역을 저장했습니다.':'영수증을 등록했습니다.'
       setMonth(draft.paidOn!.slice(0,7));search('');reload(x=>x+1)
       reset();go('history');inform(message)
     }catch(e){setError(reason(e))}finally{locked.current=false;setWorking(false)}
@@ -152,7 +171,7 @@ export function EmployeeApp({user,settings}:{user:Employee;settings:Settings}){
     if(locked.current||!editing)return
     locked.current=true;setWorking(true)
     try{
-      await api('/receipts/'+editing.id,{method:'DELETE'})
+      await api('/receipts/'+editing.id,{method:'DELETE',headers:versionHeaders})
       reset();go('history');inform('영수증과 첨부 사진을 삭제했습니다.');reload(x=>x+1)
     }catch(e){setError(reason(e))}finally{locked.current=false;setWorking(false)}
   }
@@ -201,7 +220,7 @@ export function EmployeeApp({user,settings}:{user:Employee;settings:Settings}){
           <div className="wide-table"><table><thead><tr><th>결제일</th><th>거래처</th><th>승인번호</th><th className="num">총액</th><th className="num">부가세</th><th className="num">비용처리 금액</th><th>상태</th><th>상세</th></tr></thead>
             <tbody>{list.map(r=><tr key={r.id}><td>{r.paidOn}</td><td><button className="link" onClick={()=>select(r.id)}>{r.merchantName}</button></td><td>{r.approvalNo??'미확인'}</td>
               <td className="num">{won(r.total)}</td><td className="num">{won(r.vat)}</td><td className="num">{won(r.expenseAmount)}</td><td><Flag value={card(r).status}/></td>
-              <td><button className="link" onClick={()=>select(r.id)}>수정</button></td></tr>)}</tbody></table></div>
+              <td><button className="link" onClick={()=>select(r.id)}>{r.workflow?.state==='approved'?'보기':r.workflow?.state==='returned'?'보완':'수정'}</button></td></tr>)}</tbody></table></div>
           <div className="kd-mobile small-list">{list.map(r=><ReceiptCard key={r.id} receipt={card(r)} onSelect={select}/>)}</div>
         </>}
         <p className="hint">ERP 양식은 확인한 16열을 채우며 나머지 10열은 매핑상태 시트에 사유를 남깁니다.</p>
@@ -212,7 +231,7 @@ export function EmployeeApp({user,settings}:{user:Employee;settings:Settings}){
   return <div className="entry">
     <div className="headline"><div>
       <button disabled={working} className="link back" onClick={()=>stage==='usage'?go('amount'):go(editing?'history':'photo')}><Icon name="back"/>이전</button>
-      <h1>{editing?'영수증 수정':'영수증 등록'}</h1></div>
+      <h1>{approved?'승인된 영수증':returned?'영수증 보완':editing?'영수증 수정':'영수증 등록'}</h1></div>
       <button disabled={working} className="btn" onClick={()=>{if(editing||!draft.merchantName||confirm('입력 내용을 지우고 내역으로 돌아갈까요?')){reset();go('history')}}}>내역으로</button>
     </div>
     <div className="entry-grid">
@@ -223,28 +242,31 @@ export function EmployeeApp({user,settings}:{user:Employee;settings:Settings}){
         <div className="identity"><b>{user.name}</b><small>{user.department} · {user.employeeNo}</small></div>
       </aside>
       <section className="panel block">
+        {returned&&<Alert>관리자 보완 요청 · {editing?.workflow?.reason}</Alert>}
+        {approved&&<Alert ok>관리자가 승인했습니다. 금액과 사용 정보를 조회할 수 있습니다.</Alert>}
         <div className="section-title"><h2>{stage==='amount'?'영수증 정보':'사용 목적과 동반자'}</h2><small>{stage==='amount'?'1 / 2':'2 / 2'}</small></div>
         <Alert>{error}</Alert>
         {stage==='amount'?<>
-          <p className="hint">인식한 항목은 원본과 비교하세요. 빈칸은 미확인으로 저장됩니다.</p>
-          <InfoFields value={draft} change={patch}/>
+          {!approved&&<p className="hint">인식한 항목은 원본과 비교하세요. 빈칸은 미확인으로 저장됩니다.</p>}
+          <fieldset className="block form-section" disabled={approved}><InfoFields value={draft} change={patch}/></fieldset>
           {duplicate&&<Alert>같은 승인번호·사업자번호·결제일의 등록 내역이 있습니다.</Alert>}
           <div className="actions between">
-            {editing&&<button disabled={working} className="btn danger" onClick={()=>setRemove(true)}>삭제</button>}
-            <button className="btn primary" onClick={()=>validate()?setError(validate()):go('usage')}>사용 정보 입력<Icon name="next"/></button>
+            {editing&&!approved&&<button disabled={working} className="btn danger" onClick={()=>setRemove(true)}>삭제</button>}
+            <button className="btn primary" onClick={()=>validate()?setError(validate()):go('usage')}>{approved?'사용 정보 보기':'사용 정보 입력'}<Icon name="next"/></button>
           </div>
           {remove&&<div className="delete" role="alert"><strong>첨부 사진과 내역을 삭제할까요?</strong>
             <div className="actions"><button disabled={working} className="btn" onClick={()=>setRemove(false)}>취소</button>
             <button disabled={working} className="btn danger" onClick={erase}>영구 삭제</button></div></div>}
         </>:<>
           <div className="expense"><span>{draft.merchantName} · {draft.paidOn}</span><b>{won(draft.total)}</b></div>
+          <fieldset className="block form-section" disabled={approved||working}>
           <div className="field-grid">
-            <label>계정과목<select value={draft.purposeAccount??''} onChange={e=>patch({purposeAccount:e.target.value||null,purposeSubAccount:null})}>
+            <label>계정과목<select aria-label="계정과목" value={draft.purposeAccount??''} onChange={e=>patch({purposeAccount:e.target.value||null,purposeSubAccount:null})}>
               <option value="">계정과목 선택</option>{accounts.map(a=><option key={a.account} value={a.account}>{a.name}</option>)}</select></label>
-            <label>계정세목<select disabled={!selectedAccount} value={draft.purposeSubAccount??''} onChange={e=>patch({purposeSubAccount:e.target.value||null})}>
+            <label>계정세목<select aria-label="계정세목" disabled={!selectedAccount} value={draft.purposeSubAccount??''} onChange={e=>patch({purposeSubAccount:e.target.value||null})}>
               <option value="">세목 선택</option>{selectedAccount?.subAccounts.map(s=><option key={s.subAccount} value={s.subAccount}>{s.name}</option>)}</select></label>
           </div>
-          <label>프로젝트<select value={draft.projectId??''} onChange={e=>patch({projectId:e.target.value||null})}>
+          <label>프로젝트<select aria-label="프로젝트" value={draft.projectId??''} onChange={e=>patch({projectId:e.target.value||null})}>
               <option value="">프로젝트 선택</option>{projects.map(p=><option key={p.id} value={p.id}>{p.name}</option>)}</select></label>
           <small>{settings.workbookAccounts?'계정표 '+settings.workbookAccounts+'과목 · ':''}사원과 프로젝트는 합성 목록입니다.</small>
           <div className="section-title"><h3>동반 인원</h3><Flag value={'본인 제외 '+draft.companions.length+'명'}/></div>
@@ -257,9 +279,10 @@ export function EmployeeApp({user,settings}:{user:Employee;settings:Settings}){
           <div className="actions">{draft.companions.map((c,i)=><button className="btn" key={i} onClick={()=>patch({companions:draft.companions.filter((_,j)=>j!==i)})}>
             {c.type==='internal'?'내부':'외부'} · {c.name}<Icon name="close" size={16}/></button>)}</div>
           {duplicate&&<Alert>같은 거래가 등록돼 있습니다. 중복 영수증인지 확인하세요.</Alert>}
-          <label className="check"><input type="checkbox" checked={approval} onChange={e=>approve(e.target.checked)}/>원본과 결제금액, 사용 정보를 확인했습니다.</label>
+          </fieldset>
+          {!approved&&<label className="check"><input type="checkbox" checked={approval} onChange={e=>approve(e.target.checked)}/>원본과 결제금액, 사용 정보를 확인했습니다.</label>}
           <div className="actions between"><button disabled={working} className="btn" onClick={()=>go('amount')}>금액 확인</button>
-            <button disabled={working||!approval} className="btn primary" onClick={save}><Icon name="check"/>{working?'저장 중…':editing?'수정 저장':'등록 완료'}</button></div>
+            {!approved&&<button disabled={working||!approval} className="btn primary" onClick={save}><Icon name="check"/>{working?'저장 중…':returned?'보완 후 재제출':editing?'수정 저장':'등록 완료'}</button>}</div>
         </>}
       </section>
     </div>

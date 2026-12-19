@@ -109,6 +109,14 @@ table .link{display:inline-flex;min-height:28px;text-align:left}
 .expense b{color:var(--main);font-size:20px;white-space:nowrap}
 .expense small{display:block}
 .inline{align-items:flex-end}.inline label{flex:1}.inline .btn{height:44px}
+.form-section{margin:0;padding:0;border:none}
+.form-section:disabled input,.form-section:disabled select{opacity:.85}
+.inbox-tools{display:grid;gap:12px;grid-template-columns:2fr 1fr 1fr}
+.receipt-data{display:grid;grid-template-columns:repeat(3,1fr);gap:16px;margin:0}
+.receipt-data dt{font-size:14px;color:var(--muted);margin-bottom:4px}
+.receipt-data dd{margin:0;font-size:16px;color:var(--dark);font-weight:600}
+.inbox-photo{max-width:100%;max-height:60vh;display:block;margin:12px auto}
+textarea{width:100%;resize:vertical;min-height:92px;border:1px solid #bccade;border-radius:10px;padding:12px;background:#ffffffa6}
 .suggestions{display:grid;border:1px solid var(--border);border-radius:8px;padding:8px 12px}
 .suggestions button{justify-content:space-between}
 .check{gap:8px;font-size:15px}
@@ -171,6 +179,9 @@ summary{cursor:pointer;color:var(--main);font-size:16px;font-weight:600}
   .kd-mobile.small-list{display:block;width:100%;padding:0;background:transparent}
 }
 @media(max-width:760px){
+  .inbox-tools{grid-template-columns:1fr}
+  .receipt-data{grid-template-columns:repeat(2,1fr)}
+  .segmented button{padding-inline:6px;font-size:14px!important}
   .appbar{height:64px;padding:0 20px;gap:8px}
   .appbar .right small,.splitter,.phone-home .kd-brand{display:none}
   .brand{font-size:22px;gap:6px}.brand svg{width:32px;height:32px}

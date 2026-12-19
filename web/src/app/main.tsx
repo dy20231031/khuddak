@@ -103,7 +103,10 @@ function App(){
       <div className="right"><small>{user.role==='employee'?user.name+' · '+user.department:'재무 검토'} · 합성 사원</small>
       <button className="link" onClick={logout}><Icon name="logout" size={18}/>로그아웃</button></div>
     </header>
-    <main className="page">{user.role==='employee'?<EmployeeApp user={user} settings={settings}/>:<AdminApp settings={settings}/>}</main>
+    <main className="page">
+      {settings.profile==='submission'&&<Alert>합성 자료 전용 · 실제 영수증과 개인정보를 업로드하지 마세요.</Alert>}
+      {user.role==='employee'?<EmployeeApp user={user} settings={settings}/>:<AdminApp settings={settings}/>}
+    </main>
   </div>
 }
 createRoot(document.getElementById('root')!).render(<App/>)
