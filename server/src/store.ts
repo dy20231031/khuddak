@@ -1,15 +1,25 @@
-import { mkdirSync } from 'node:fs'
+import { mkdirSync, readFileSync } from 'node:fs'
+import { createHash } from 'node:crypto'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { ValidationError } from './domain.ts'
 import type { Companion, ErpVoucherDraft, ReceiptDraft } from './domain.ts'
+import {
+  judgeReceiptDuplicate,
+  type ReceiptDuplicateCandidate,
+  type ReceiptDuplicateJudgment,
+  type ReceiptDuplicateState,
+} from './settlement-duplicates.ts'
 
 export type ImageMeta = {
   fileName: string
   originalName: string
   mime: string
   size: number
+  sha256?: string
 }
+
+export type ReceiptDuplicateResolution = 'distinct' | 'duplicate'
 
 export type ReceiptRecord = {
   id: string
@@ -38,6 +48,11 @@ export type ReceiptRecord = {
     size: number
     url: string
   } | null
+  duplicateState: ReceiptDuplicateState
+  duplicateOf: string | null
+  duplicateResolution: ReceiptDuplicateResolution | null
+  duplicateResolvedAt: string | null
+  settlementEligible: boolean
   createdAt: string
   updatedAt: string
 }
@@ -125,6 +140,11 @@ export class SqliteStore {
         image_original_name TEXT,
         image_mime TEXT,
         image_size INTEGER,
+        image_hash TEXT,
+        duplicate_state TEXT NOT NULL DEFAULT 'none',
+        duplicate_of TEXT,
+        duplicate_resolution TEXT,
+        duplicate_resolved_at TEXT,
         created_at TEXT NOT NULL,
         updated_at TEXT NOT NULL
       );
@@ -171,12 +191,152 @@ export class SqliteStore {
       INSERT OR IGNORE INTO receipt_workflow(receipt_id,version,state,event_at)
         SELECT id,1,'submitted',updated_at FROM receipts;
     `)
+    this.ensureReceiptColumns()
+    this.backfillDuplicateStates()
+  }
+
+  private ensureReceiptColumns() {
+    const columns = new Set(
+      (this.db.prepare('PRAGMA table_info(receipts)').all() as DbRow[]).map((row) => String(row.name)),
+    )
+    const additions: Array<[string, string]> = [
+      ['image_hash', 'TEXT'],
+      ['duplicate_state', "TEXT NOT NULL DEFAULT 'none'"],
+      ['duplicate_of', 'TEXT'],
+      ['duplicate_resolution', 'TEXT'],
+      ['duplicate_resolved_at', 'TEXT'],
+    ]
+    for (const [name, definition] of additions) {
+      if (!columns.has(name)) this.db.exec(`ALTER TABLE receipts ADD COLUMN ${name} ${definition}`)
+    }
+  }
+
+  private receiptImageHash(id: string): string | null {
+    const row = this.db.prepare('SELECT image_hash FROM receipts WHERE id = ?').get(id) as DbRow | undefined
+    return row && row.image_hash !== null && row.image_hash !== undefined ? String(row.image_hash) : null
+  }
+
+  // Existing databases created before duplicate columns existed may already contain duplicates.
+  // Re-scan in creation order and exclude later matches as suspects (never delete historical rows).
+  private backfillDuplicateStates() {
+    const rows = this.db
+      .prepare(
+        `SELECT id, employee_no, employee_normalized, paid_on, created_at,
+                business_no_normalized, approval_no, total, vat, taxable_supply, exempt,
+                image_hash, image_file, duplicate_state, duplicate_of,
+                duplicate_resolution, duplicate_resolved_at
+         FROM receipts ORDER BY created_at ASC, id ASC`,
+      )
+      .all() as DbRow[]
+    if (rows.length === 0) return
+    const prior: ReceiptDuplicateCandidate[] = []
+    const update = this.db.prepare('UPDATE receipts SET image_hash = ?, duplicate_state = ?, duplicate_of = ? WHERE id = ?')
+    this.db.exec('BEGIN IMMEDIATE')
+    try {
+      for (const row of rows) {
+        const id = String(row.id)
+        let imageHash = row.image_hash === null || row.image_hash === undefined ? null : String(row.image_hash)
+        if (imageHash === null && row.image_file) {
+          try {
+            imageHash = createHash('sha256').update(readFileSync(join(this.uploadsDir, String(row.image_file)))).digest('hex')
+          } catch {
+            imageHash = null
+          }
+        }
+        const candidate: ReceiptDuplicateCandidate = {
+          id,
+          employeeNormalized: String(row.employee_normalized),
+          businessNoNormalized: String(row.business_no_normalized),
+          paidOn: String(row.paid_on),
+          approvalNo: row.approval_no === null ? null : String(row.approval_no),
+          total: row.total === null ? null : Number(row.total),
+          vat: row.vat === null ? null : Number(row.vat),
+          taxableSupply: row.taxable_supply === null ? null : Number(row.taxable_supply),
+          exempt: row.exempt === null ? null : Number(row.exempt),
+          imageHash,
+        }
+        const currentState = String(row.duplicate_state ?? 'none')
+        const resolution =
+          row.duplicate_resolution === 'distinct' || row.duplicate_resolution === 'duplicate'
+            ? row.duplicate_resolution
+            : null
+        let nextState: 'none' | 'suspect'
+        let nextDuplicateOf = row.duplicate_of === null || row.duplicate_of === undefined ? null : String(row.duplicate_of)
+        if (resolution === 'distinct') {
+          // A persisted administrator decision must survive restarts/backfills.
+          nextState = 'none'
+          nextDuplicateOf = null
+        } else if (resolution === 'duplicate') {
+          nextState = 'suspect'
+        } else if (currentState === 'suspect') {
+          nextState = 'suspect'
+        } else {
+          nextState = 'none'
+          const judgment = judgeReceiptDuplicate(candidate, imageHash, prior)
+          if (judgment.state !== 'none') {
+            nextState = 'suspect'
+            nextDuplicateOf = judgment.duplicateOf
+          }
+        }
+        if (imageHash !== (row.image_hash ?? null) || nextState !== currentState || nextDuplicateOf !== (row.duplicate_of ?? null)) {
+          update.run(imageHash, nextState, nextDuplicateOf, id)
+        }
+        prior.push(candidate)
+      }
+      this.db.exec('COMMIT')
+    } catch (error) {
+      this.db.exec('ROLLBACK')
+      throw error
+    }
+  }
+
+  private judgeDuplicate(draft: ReceiptDraft, imageHash: string | null, excludeId: string | null): ReceiptDuplicateJudgment {
+    const rows = this.db
+      .prepare(
+        `SELECT id, employee_normalized, business_no_normalized, paid_on, approval_no,
+                total, vat, taxable_supply, exempt, image_hash
+         FROM receipts WHERE id <> ?`,
+      )
+      .all(excludeId ?? '') as DbRow[]
+    const existing: ReceiptDuplicateCandidate[] = rows.map((row) => ({
+      id: String(row.id),
+      employeeNormalized: String(row.employee_normalized),
+      businessNoNormalized: String(row.business_no_normalized),
+      paidOn: String(row.paid_on),
+      approvalNo: row.approval_no === null ? null : String(row.approval_no),
+      total: row.total === null ? null : Number(row.total),
+      vat: row.vat === null ? null : Number(row.vat),
+      taxableSupply: row.taxable_supply === null ? null : Number(row.taxable_supply),
+      exempt: row.exempt === null ? null : Number(row.exempt),
+      imageHash: row.image_hash === null ? null : String(row.image_hash),
+    }))
+    return judgeReceiptDuplicate(draft, imageHash, existing)
+  }
+
+  private rejectStrongDuplicate(judgment: ReceiptDuplicateJudgment): void {
+    if (judgment.state !== 'strong') return
+    throw new ValidationError(
+      409,
+      'DUPLICATE_RECEIPT',
+      '이미 등록된 영수증과 중복되어 정산할 수 없습니다.',
+      { duplicateOf: judgment.duplicateOf, reasons: judgment.reasons },
+    )
   }
 
   createReceipt(id: string, draft: ReceiptDraft, image: ImageMeta | null): ReceiptRecord {
-    const now = new Date().toISOString()
-    this.insertReceipt(id, draft, image, now)
-    return this.getReceipt(id)!
+    this.db.exec('BEGIN IMMEDIATE')
+    try {
+      const now = new Date().toISOString()
+      const duplicate = this.judgeDuplicate(draft, image?.sha256 ?? null, null)
+      this.rejectStrongDuplicate(duplicate)
+      this.insertReceipt(id, draft, image, now, duplicate)
+      const receipt = this.getReceipt(id)!
+      this.db.exec('COMMIT')
+      return receipt
+    } catch (error) {
+      this.db.exec('ROLLBACK')
+      throw error
+    }
   }
 
   createReceiptIdempotent(
@@ -203,7 +363,9 @@ export class SqliteStore {
       }
 
       const now = new Date().toISOString()
-      this.insertReceipt(id, draft, image, now)
+      const duplicate = this.judgeDuplicate(draft, image?.sha256 ?? null, null)
+      this.rejectStrongDuplicate(duplicate)
+      this.insertReceipt(id, draft, image, now, duplicate)
       this.db
         .prepare(
           'INSERT INTO receipt_idempotency (key, request_hash, receipt_id, created_at) VALUES (?, ?, ?, ?)',
@@ -218,7 +380,13 @@ export class SqliteStore {
     }
   }
 
-  private insertReceipt(id: string, draft: ReceiptDraft, image: ImageMeta | null, now: string) {
+  private insertReceipt(
+    id: string,
+    draft: ReceiptDraft,
+    image: ImageMeta | null,
+    now: string,
+    duplicate: ReceiptDuplicateJudgment = { state: 'none', duplicateOf: null, reasons: [] },
+  ) {
     const statement = this.db.prepare(`
       INSERT INTO receipts (
         id, employee_no, employee_normalized, employee_name, department,
@@ -226,9 +394,10 @@ export class SqliteStore {
         total, taxable_supply, exempt, vat, expense_amount,
         purpose_account, purpose_sub_account, project_id,
         companions_json, total_companions,
-        image_file, image_original_name, image_mime, image_size,
+        image_file, image_original_name, image_mime, image_size, image_hash,
+        duplicate_state, duplicate_of,
         created_at, updated_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `)
     statement.run(
       id,
@@ -255,6 +424,9 @@ export class SqliteStore {
       image?.originalName ?? null,
       image?.mime ?? null,
       image?.size ?? null,
+      image?.sha256 ?? null,
+      duplicate.state === 'suspect' ? 'suspect' : 'none',
+      duplicate.state === 'suspect' ? duplicate.duplicateOf : null,
       now,
       now,
     )
@@ -364,12 +536,14 @@ export class SqliteStore {
     return this.change(id, version, owner, (current) => {
       assertEditable(current)
       const now = new Date().toISOString()
-      this.replaceReceipt(id, draft, now)
+      const duplicate = this.judgeDuplicate(draft, this.receiptImageHash(id), id)
+      this.rejectStrongDuplicate(duplicate)
+      this.replaceReceipt(id, draft, now, duplicate)
       return this.recordEvent(current, 'submitted', null, now)
     })
   }
 
-  private replaceReceipt(id: string, draft: ReceiptDraft, now: string) {
+  private replaceReceipt(id: string, draft: ReceiptDraft, now: string, duplicate: ReceiptDuplicateJudgment) {
     this.db
       .prepare(
         `UPDATE receipts SET
@@ -377,7 +551,8 @@ export class SqliteStore {
           merchant_name = ?, business_no = ?, business_no_normalized = ?, paid_on = ?, approval_no = ?,
           total = ?, taxable_supply = ?, exempt = ?, vat = ?, expense_amount = ?,
           purpose_account = ?, purpose_sub_account = ?, project_id = ?,
-          companions_json = ?, total_companions = ?, updated_at = ?
+          companions_json = ?, total_companions = ?, duplicate_state = ?, duplicate_of = ?,
+          duplicate_resolution = NULL, duplicate_resolved_at = NULL, updated_at = ?
          WHERE id = ?`,
       )
       .run(
@@ -400,6 +575,8 @@ export class SqliteStore {
         draft.projectId,
         JSON.stringify(draft.companions),
         draft.totalCompanions,
+        duplicate.state === 'suspect' ? 'suspect' : 'none',
+        duplicate.state === 'suspect' ? duplicate.duplicateOf : null,
         now,
         id,
       )
@@ -410,8 +587,70 @@ export class SqliteStore {
       assertEditable(current)
       const imageFile = this.getReceiptImage(id)?.fileName ?? null
       this.db.prepare('DELETE FROM receipts WHERE id = ?').run(id)
+      this.db.prepare("UPDATE receipts SET duplicate_of = NULL WHERE duplicate_of = ?").run(id)
       return { found: true, imageFile }
     }) ?? { found: false, imageFile: null }
+  }
+
+  /**
+   * Administrator decision for a suspect duplicate:
+   * - 'distinct': explicit confirmation that this is a separate transaction -> eligible for settlement again.
+   * - 'duplicate': confirmed duplicate -> stays excluded (the caller may delete it explicitly).
+   * The current workflow version is checked under the write lock. A row that is a strong duplicate
+   * of another existing receipt cannot be released as 'distinct'.
+   */
+  resolveDuplicateSuspect(
+    id: string,
+    resolution: ReceiptDuplicateResolution,
+    version?: number,
+  ): StoredReceipt | null {
+    if (resolution !== 'distinct' && resolution !== 'duplicate') {
+      throw new ValidationError(422, 'INVALID_DUPLICATE_RESOLUTION', '중복 처리 방식이 올바르지 않습니다.')
+    }
+    if (version !== undefined && (typeof version !== 'number' || !Number.isSafeInteger(version) || version < 1)) {
+      throw new ValidationError(422, 'INVALID_RECEIPT_VERSION', '검토 중인 영수증의 버전이 필요합니다.')
+    }
+    this.db.exec('BEGIN IMMEDIATE')
+    try {
+      const current = this.getReceipt(id)
+      if (!current) {
+        this.db.exec('COMMIT')
+        return null
+      }
+      if (version !== undefined && current.workflow.version !== version) {
+        throw new ValidationError(409, 'STALE_RECEIPT', '다른 화면에서 내역이 변경됐습니다. 다시 조회해 주세요.')
+      }
+      if (current.duplicateState !== 'suspect') {
+        throw new ValidationError(409, 'NOT_DUPLICATE_SUSPECT', '중복 의심 상태인 영수증만 확인할 수 있습니다.')
+      }
+      if (current.duplicateResolution !== null) {
+        throw new ValidationError(409, 'DUPLICATE_ALREADY_RESOLVED', '이미 중복 여부를 확인한 영수증입니다.')
+      }
+      const now = new Date().toISOString()
+      if (resolution === 'distinct') {
+        const judgment = this.judgeDuplicate(current, this.receiptImageHash(id), id)
+        this.rejectStrongDuplicate(judgment)
+        this.db
+          .prepare(
+            `UPDATE receipts SET duplicate_state = 'none', duplicate_of = NULL,
+              duplicate_resolution = 'distinct', duplicate_resolved_at = ?, updated_at = ? WHERE id = ?`,
+          )
+          .run(now, now, id)
+      } else {
+        this.db
+          .prepare(
+            `UPDATE receipts SET duplicate_state = 'suspect',
+              duplicate_resolution = 'duplicate', duplicate_resolved_at = ?, updated_at = ? WHERE id = ?`,
+          )
+          .run(now, now, id)
+      }
+      const updated = this.getReceipt(id)
+      this.db.exec('COMMIT')
+      return updated
+    } catch (error) {
+      this.db.exec('ROLLBACK')
+      throw error
+    }
   }
 
   importErp(rows: ErpVoucherDraft[]): number {
@@ -507,6 +746,17 @@ export class SqliteStore {
               size: Number(row.image_size),
               url: `/api/receipts/${id}/image`,
             },
+      duplicateState: row.duplicate_state === 'suspect' ? 'suspect' : 'none',
+      duplicateOf: row.duplicate_of === null || row.duplicate_of === undefined ? null : String(row.duplicate_of),
+      duplicateResolution:
+        row.duplicate_resolution === 'distinct' || row.duplicate_resolution === 'duplicate'
+          ? row.duplicate_resolution
+          : null,
+      duplicateResolvedAt:
+        row.duplicate_resolved_at === null || row.duplicate_resolved_at === undefined
+          ? null
+          : String(row.duplicate_resolved_at),
+      settlementEligible: row.duplicate_state !== 'suspect' && row.duplicate_resolution !== 'duplicate',
       createdAt: String(row.created_at),
       updatedAt: String(row.updated_at),
       workflow: {

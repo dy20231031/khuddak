@@ -7,9 +7,9 @@ import type {LookupCatalog, Employee} from '../server/src/lookup.ts'
 import {normalizeEmployeeNo, ValidationError} from '../server/src/domain.ts'
 import {readBody} from '../server/src/multipart.ts'
 
-type Identity={role:'admin'}|({role:'employee'} & Employee)
+export type Identity={role:'admin'}|({role:'employee'} & Employee)
 export type Codes={admin:string; employees:Record<string,string>}
-type Entry={user:Identity; expires:number}
+type Entry={user:Identity; expires:number; view:string}
 const duration=8*60*60
 const code=()=>randomBytes(6).toString('hex')
 export function accessCodes(dir:string,lookup:LookupCatalog): Codes {
@@ -49,25 +49,38 @@ export function sessions(codes:Codes,lookup:LookupCatalog) {
   const cookie=(req:IncomingMessage,token:string,life:number)=>
     'kd_session='+token+'; Path=/; HttpOnly; SameSite=Strict; Max-Age='+life+
     (req.socket instanceof TLSSocket ? '; Secure' : '')
+  // A tab keeps a non-authenticating view ID. A replaced cookie must not silently
+  // redirect that tab's pending edits, exports or assistant questions to another login.
   const current=(req:IncomingMessage)=>{
-    const entry=records.get(id(req))
-    if(!entry || entry.expires<Date.now())return null
-    return entry.user
+    const key=id(req)
+    const entry=records.get(key)
+    if(!entry)return null
+    if(entry.expires<=Date.now()){records.delete(key);return null}
+    const view=req.headers['x-khuddak-view']
+    if(view!==undefined&&view!==entry.view)
+      throw new ValidationError(409,'SESSION_CHANGED','다른 창에서 로그인 상태가 변경되었습니다.')
+    return entry
   }
   const scope=(req:IncomingMessage)=>{
-    const user=current(req)
+    const user=current(req)?.user
     if(!user) throw new ValidationError(401,'AUTH','접근 코드를 확인하고 다시 로그인하세요.')
     return user
   }
   async function handle(req:IncomingMessage,res:ServerResponse) {
-    if(req.method==='GET')return reply(res,{user:current(req)})
+    if(req.method==='GET'){
+      const entry=current(req)
+      if(entry)res.setHeader('X-Khuddak-View',entry.view)
+      return reply(res,{user:entry?.user??null})
+    }
     if(req.method==='DELETE'){
+      current(req)
       records.delete(id(req))
       res.setHeader('Set-Cookie',cookie(req,'',0))
       return reply(res,{user:null})
     }
     if(req.method!=='POST')throw new ValidationError(405,'METHOD','지원하지 않는 요청입니다.')
     const input=await jsonBody(req)
+    current(req)
     const remote=req.socket.remoteAddress??'local'
     const now=Date.now()
     const recent=(attempts.get(remote)??[]).filter(t=>t>now-30_000)
@@ -87,7 +100,9 @@ export function sessions(codes:Codes,lookup:LookupCatalog) {
     for(const [key,entry] of records)if(entry.expires<=now)records.delete(key)
     const token=randomBytes(32).toString('hex')
     records.delete(id(req))
-    records.set(token,{user,expires:now+duration*1000})
+    const view=randomBytes(16).toString('hex')
+    records.set(token,{user,expires:now+duration*1000,view})
+    res.setHeader('X-Khuddak-View',view)
     res.setHeader('Set-Cookie',cookie(req,token,duration))
     return reply(res,{user})
   }

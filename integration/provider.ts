@@ -43,24 +43,10 @@ export function provider(options:Options={}) {
     if(input.manual!==true||input.anonymous!==true)
       throw new ValidationError(422,'CONSENT','비식별 금액 한 건을 직접 확인해 주세요.')
     if(inFlight||now()<cooldown)throw new ValidationError(429,'BUSY','처리 중이거나 연결 대기 중입니다. 잠시 뒤 확인하세요.')
-    const data={receipt:amounts(input.receipt),erp:amounts(input.erp)}
-    const payload={
-      model,reasoning_effort:'none',temperature:0,max_tokens:300,
-      messages:[
-        {role:'system',content:'원화 영수증을 검수하세요. 금액을 추측하지 마세요. 총액=과세공급가액+면세+부가세입니다. ERP 면세 공란은 무시하세요. 양쪽 확인된 값이 다르거나 영수증 합계가 틀리면 inconsistent, 판단 자료가 부족하면 missing, 그 외 balanced. JSON 객체 하나만 답하세요. status는 balanced, inconsistent, missing 중 하나. inspect는 확인할 금액 키 total, taxableSupply, exempt, vat의 배열입니다.'},
-        {role:'user',content:JSON.stringify(data)}
-      ]
-    }
+    const checked={receipt:amounts(input.receipt),erp:amounts(input.erp)}
     inFlight=true
     try {
-      const response=await send(base+'/chat/completions',{
-        method:'POST',redirect:'error',signal:AbortSignal.timeout(90_000),
-        headers:{'Content-Type':'application/json',Authorization:'Bearer '+token},
-        body:JSON.stringify(payload)
-      })
-      if(!response.ok)throw new Error()
-      const answer=await response.json()
-      const result=readResult(answer.choices[0].message.content)
+      const result=await reviewAmounts({send,base:base!,model,token,onsite:true},checked)
       return {...result,source:options.send?'모의 응답':'사내 LLM',model,provider:'COMPANY_LLM',mock:!!options.send}
     }catch{
       cooldown=now()+10_000
@@ -68,4 +54,45 @@ export function provider(options:Options={}) {
     }finally{inFlight=false}
   }
   return {describe,check}
+}
+
+async function limitedText(response:Response){
+  const reader=response.body?.getReader()
+  if(!reader)throw new Error()
+  let size=0
+  const parts:Uint8Array[]=[]
+  while(true){
+    const {done,value}=await reader.read()
+    if(done)break
+    size+=value.byteLength
+    if(size>256*1024){await reader.cancel();throw new Error()}
+    parts.push(value)
+  }
+  return Buffer.concat(parts).toString('utf8')
+}
+
+// Restrict all review requests to the four validated numeric fields on each side.
+export async function reviewAmounts({send,base,model,token,onsite}:{
+  send:typeof fetch;base:string;model:string;token?:string;onsite?:boolean
+},input:{receipt:Amounts;erp:Amounts}){
+  const data={receipt:amounts(input.receipt),erp:amounts(input.erp)}
+  const payload={
+    model,...(onsite?{reasoning_effort:'none'}:{}),temperature:0,max_tokens:300,
+    messages:[
+      {role:'system',content:'원화 영수증을 검수하세요. 금액을 추측하지 마세요. 총액=과세공급가액+면세+부가세입니다. ERP 면세 공란은 무시하세요. 양쪽 확인된 값이 다르거나 영수증 합계가 틀리면 inconsistent, 판단 자료가 부족하면 missing, 그 외 balanced. JSON 객체 하나만 답하세요. status는 balanced, inconsistent, missing 중 하나. inspect는 확인할 금액 키 total, taxableSupply, exempt, vat의 배열입니다.'},
+      {role:'user',content:JSON.stringify(data)}
+    ]
+  }
+  const response=await send(base+'/chat/completions',{
+    method:'POST',redirect:'error',signal:AbortSignal.timeout(90_000),
+    headers:{'Content-Type':'application/json',...(token?{Authorization:'Bearer '+token}:{})},
+    body:JSON.stringify(payload)
+  })
+  if(!response.ok||response.redirected){
+    await response.body?.cancel()
+    throw new Error()
+  }
+  const responseText=await limitedText(response)
+  const answer=JSON.parse(responseText)
+  return readResult(answer.choices[0].message.content)
 }

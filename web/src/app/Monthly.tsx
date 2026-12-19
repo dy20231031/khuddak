@@ -64,7 +64,7 @@ export function Monthly({month,setMonth}:{month:string;setMonth:(s:string)=>void
       api<{items:Receipt[]}>('/receipts?'+query,{signal})
     ]).then(([summary,{items}])=>{
       if(controller.signal.aborted)return
-      if(!consistent(summary,items))throw new Error('조회 중에 등록 내역이 바뀌었습니다. 새로고침해 주세요.')
+      if(!consistent(summary,items.filter(r=>r.duplicateState!=='suspect')))throw new Error('조회 중에 등록 내역이 바뀌었습니다. 새로고침해 주세요.')
       if(!scope.department&&!scope.employeeNo){
         setOptions({month,people:summary.byEmployee,teams:summary.byDepartment})
       }
@@ -99,6 +99,7 @@ export function Monthly({month,setMonth}:{month:string;setMonth:(s:string)=>void
     {!current&&<p role="status" className="progress">집계와 영수증 명세를 불러오고 있습니다.</p>}
     <Alert>{current?.error}</Alert>
     {data&&total&&<>
+      {data.items.length>total.receiptCount&&<div className="review-partial">전체 등록 {data.items.length}건 · 중복 검토 {data.items.length-total.receiptCount}건을 합계에서 제외했습니다.</div>}
       <div className="metrics panel" aria-label="조회 결과">
         <div><small>등록 내역</small><strong>{total.receiptCount}건</strong></div>
         <div><small>결제 합계</small><strong>{amount(total.totalAmount,total.missingTotalCount,total.receiptCount)}</strong></div>
@@ -147,7 +148,7 @@ export function Monthly({month,setMonth}:{month:string;setMonth:(s:string)=>void
               <td data-label="사원">{r.employeeName}<small>{r.employeeNo}</small></td><td data-label="부서">{r.department}</td>
               <td data-label="총액" className="num">{won(r.total)}</td>
               <td data-label="비용처리 금액" className="num">{won(r.expenseAmount)}</td>
-              <td data-label="상태"><Flag value={stateName(r)}/></td>
+              <td data-label="상태"><Flag value={r.duplicateState==='suspect'?(r.duplicateResolution==='duplicate'?'중복 확정':'중복 의심'):stateName(r)}/></td>
             </tr>)}</tbody>
           </table></div>}
       </section>

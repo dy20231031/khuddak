@@ -57,7 +57,7 @@ try{
     await zoom.locator('img').evaluate(img=>img.decode())
     await zoom.getByRole('button',{name:'닫기'}).click()
     await zoom.waitFor({state:'hidden'})
-    assert.ok(await p.getByText('SYN-001',{exact:true}).isVisible())
+    assert.ok(await p.locator('.detail .sources').getByText('SYN-001',{exact:true}).isVisible())
     await click('원본 확대')
     const viewer=p.getByRole('dialog',{name:'원본 크게 보기'})
     const image=viewer.getByAltText('확대한 영수증 원본')

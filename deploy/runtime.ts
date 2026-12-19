@@ -1,6 +1,6 @@
 import {existsSync, mkdirSync, readFileSync} from 'node:fs'
 import {createServer, type Server as SecureServer} from 'node:https'
-import {isIP} from 'node:net'
+import {isIP,type Socket} from 'node:net'
 import {homedir} from 'node:os'
 import {isAbsolute, join, resolve} from 'node:path'
 import {DatabaseSync} from 'node:sqlite'
@@ -73,6 +73,13 @@ export async function launch(env:NodeJS.ProcessEnv=process.env, assets=resolve(i
   const lookup=workbook?withWorkbookAccounts(base,readFileSync(workbook==='-'?0:workbook)):base
   const workbookAccounts=lookup.listAccounts().length-base.listAccounts().length
   let tls:SecureServer|undefined
+  // Browser preconnects can stop before TLS/HTTP and escape closeIdleConnections.
+  // Drain actual requests (including uploads) before releasing idle TCP sockets.
+  const sockets=new Set<Socket>()
+  let pending=0,draining=false
+  function drainIdle(){
+    if(draining&&!pending)for(const socket of sockets)socket.destroy()
+  }
   if(publicOrigin) {
     tls=createServer({
       cert:readFileSync(env.KHUDDAK_TLS_CERT!),
@@ -81,13 +88,29 @@ export async function launch(env:NodeJS.ProcessEnv=process.env, assets=resolve(i
       headersTimeout:66_000,
       keepAliveTimeout:65_000,
     })
+    tls.on('connection',socket=>{
+      sockets.add(socket)
+      socket.once('close',()=>sockets.delete(socket))
+    })
+    tls.on('request',(_req,res)=>{
+      pending++
+      res.once('close',()=>{pending--;drainIdle()})
+    })
   }
   const release=claimDirectory(dataDir,profile)
   let service:ReturnType<typeof createService>|undefined
   let stopping:Promise<void>|undefined
   async function shutdown(){
     try{
-      if(tls?.listening)await new Promise<void>(done=>tls!.close(()=>done()))
+      if(tls?.listening){
+        const listener=tls
+        await new Promise<void>(done=>{
+          const grace=setTimeout(()=>{draining=true;drainIdle()},1000)
+          grace.unref()
+          listener.close(()=>{clearTimeout(grace);done()})
+          listener.closeIdleConnections()
+        })
+      }
       await service?.close()
     }finally{release()}
   }

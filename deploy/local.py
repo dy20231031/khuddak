@@ -32,6 +32,7 @@ def main():
     parser.add_argument('--catalog', type=Path, help='로컬 계정표가 있는 전표 XLSX 또는 ZIP')
     parser.add_argument('--port', default=8787, type=int)
     parser.add_argument('--node', default='node')
+    parser.add_argument('--enswer', action='store_true', help='기존 DB를 사용하는 규칙 기반 엔서 켜기')
     args = parser.parse_args()
     if not 1 <= args.port <= 65535:
         parser.error('포트를 확인하세요.')
@@ -41,6 +42,8 @@ def main():
         parser.error('계정표를 열지 못했습니다. 40MB 이하 전표 XLSX 한 개를 지정하세요.')
     env = {k: v for k, v in os.environ.items() if not k.upper().startswith('KHUDDAK_')}
     env.update(KHUDDAK_PROFILE='local', KHUDDAK_BIND='127.0.0.1', KHUDDAK_PORT=str(args.port))
+    if args.enswer:
+        env['KHUDDAK_ENSWER'] = '1'
     for key in ['KHUDDAK_OCR_LIB', 'KHUDDAK_PYTHON']:
         if os.environ.get(key):
             env[key] = os.environ[key]

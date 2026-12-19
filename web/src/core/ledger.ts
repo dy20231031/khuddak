@@ -24,6 +24,7 @@ export type Scan = Evidence & {
   fingerprint?: string
   warning?: string
   corrected?: boolean
+  checkedAgainstOriginal?: boolean
   source?: string
   selectedId?: string
   original?: Evidence & {merchantName:string|null;city?:string|null}
@@ -119,7 +120,7 @@ export function transactions(rows:Line[], scans:Scan[]=[]):Transaction[] {
       const candidates=choices.map(c=>c.cost).sort((a,b)=>a.sourceRow-b.sourceRow)
       const uniqueTax=taxes.filter(t=>vendorMatches(t,tax)&&t.paymentDate===tax.paymentDate&&t.debit===tax.debit).length===1
       const match=uniqueTax && sources.length===1 && source.location?.trim() &&
-        (!source.warning||source.corrected) && won(source.total)!==null
+        (!source.warning||source.checkedAgainstOriginal) && won(source.total)!==null
         ? uniqueCosts(candidates,source.total!-tax.debit!) : null
       if(!match) {
         unresolved.add(tax)
@@ -190,6 +191,47 @@ export function fieldsFor(scan:Scan|null,row:Transaction|null) {
   })
 }
 
+// Editing a location or choosing an ERP row does not verify the digits on the receipt.
+// All differences, including one won, remain visible even when a recommendation is withheld.
+function paymentEvidence(s:Scan,row:Transaction,tx:Transaction[]){
+  if(!s.location?.trim()||!s.voucherNo||s.voucherNo!==row.voucherNo||!s.paidOn||row.uncertain||
+    s.paidOn!==row.paidOn||s.total==null||s.total!==row.total||s.vat==null||s.vat!==row.vat||
+    !s.snippets?.total||!s.snippets.taxableSupply||!s.snippets.vat)return false
+  if(s.original&&!s.checkedAgainstOriginal&&
+    (s.original.total!==s.total||s.original.vat!==s.vat||s.original.taxableSupply!==s.taxableSupply))return false
+  return !tx.some(r=>r!==row&&r.voucherNo===row.voucherNo&&r.paidOn===s.paidOn&&r.total===s.total&&r.vat===s.vat)
+}
+function amountEvidence(s:Scan,row:Transaction|null,fields:ReturnType<typeof fieldsFor>,paymentProof:boolean){
+  const {total,taxableSupply,exempt,vat}=s
+  const parts=[taxableSupply,exempt,vat]
+  if([total,...parts].some(v=>v!=null&&won(v)===null))return '원본의 금액이 올바른 원 단위 숫자인지 확인하세요.'
+  const complete=total!=null&&parts.every(v=>v!=null)
+  const known=parts.reduce<number>((n,v)=>v==null?n:n+v,0)
+  if(total!=null&&(known>total||complete&&known!==total)){
+    const gap=Math.abs(known-total).toLocaleString('ko-KR')
+    return '영수증 세부 금액의 합이 총액보다 '+gap+'원 '+(known>total?'많습니다.':'적습니다.')+' 원본 숫자를 확인하세요.'
+  }
+  if(!row)return
+  const changes=fields.filter(f=>f.equal===false&&f.delta!==null)
+  if(!changes.length)return
+  // A receipt may lack an exempt line. Only the printed supply can then be recommended,
+  // never an inferred exempt amount. The ERP must have used the entire expense as supply.
+  const printedSupply=paymentProof&&exempt==null&&taxableSupply!=null&&row.expense!=null&&
+    taxableSupply<row.expense&&row.taxableSupply===row.expense
+  if(!complete&&!printedSupply)return '총액·과세·면세·부가세를 모두 검산할 수 없어 수정 권장을 보류합니다. 원본을 확인하세요.'
+  const sameVendor=biz(s.businessNo)&&biz(s.businessNo)===biz(row.businessNo)||names(s.merchantName,row.merchantName)===2
+  if((!sameVendor&&!paymentProof)||!s.paidOn||s.paidOn!==row.paidOn)
+    return '거래처 또는 사업자번호와 결제일을 확인한 뒤 금액을 대조하세요.'
+  if(row.total===null||row.vat===null||row.taxableSupply===null)
+    return '전표의 총액·과세·부가세를 모두 비교할 수 없어 수정 권장을 보류합니다.'
+  if(s.checkedAgainstOriginal||s.source==='직접 입력')return
+  if((s.source||s.fingerprint||s.originalFile)&&!s.location?.trim())return '판독한 영수증의 원본 위치를 확인하세요.'
+  if(changes.some(f=>f.key==='vat'||(f.key==='total'&&(s.fingerprint||s.originalFile||s.source))))
+    return '결제금액 또는 부가세가 전표와 다릅니다. 판독값만으로 수정을 권장할 수 없어 원본 숫자 확인이 필요합니다.'
+  if(s.employee&&s.employee.taxableSupply!=null&&s.employee.taxableSupply!==taxableSupply)
+    return '사원 입력과 판독한 과세 공급가액이 다릅니다. 원본에서 금액을 확인하세요.'
+}
+
 function candidate(s:Scan,r:Transaction) {
   const business=biz(s.businessNo)
   const firm=!!business && business===biz(r.businessNo)
@@ -247,10 +289,13 @@ export function reconcile(scans:Scan[], ledger:Line[], coverage=true) {
   })
   function assess(s:Scan|null, row:Transaction|null, candidates:ReturnType<typeof candidate>[], ambiguous=false) {
     const fields=fieldsFor(s,row)
+    const paymentProof=!!(s&&row&&paymentEvidence(s,row,tx))
+    const sameBusiness=!!(s&&row&&biz(s.businessNo)&&biz(s.businessNo)===biz(row.businessNo))
     // A printed store/branch name can differ from the legal merchant registered in ERP.
     // Keep the discrepancy visible but don't recommend overwriting a name based on OCR alone.
-    const unverifiedName=!!(s && row && s.fingerprint && !s.corrected &&
-      biz(s.businessNo) && biz(s.businessNo)===biz(row.businessNo) &&
+    const unverifiedName=!!(s && row && s.fingerprint && !s.checkedAgainstOriginal &&
+      (s.original?s.original.merchantName===s.merchantName:!s.corrected) &&
+      (sameBusiness||!biz(s.businessNo)||!biz(row.businessNo)) &&
       s.paidOn && s.paidOn===row.paidOn && fields.some(f=>f.key==='merchantName' && f.equal===false))
     const changes=fields.filter(f=>f.equal===false && !(unverifiedName && f.key==='merchantName'))
     const reasons:string[]=[]
@@ -259,17 +304,18 @@ export function reconcile(scans:Scan[], ledger:Line[], coverage=true) {
     const duplicate=!!(s?.fingerprint && (seen.get(s.fingerprint)??0)>1 || row && (claimed.get(row.id)??0)>1)
     if(!s) reasons.push(row?.uncertain ? '분할 비용 또는 미연결 전표행입니다. 거래 구성을 확인하세요.' : '영수증 누락 의심 · 대응하는 원본을 찾지 못했습니다.')
     else {
-      if(s.warning&&!s.corrected) reasons.push(s.warning)
+      if(s.warning&&!s.checkedAgainstOriginal) reasons.push(s.warning)
       if(duplicate) reasons.push('중복 의심 · 같은 이미지나 한 거래에 원본이 여러 개 연결됩니다.')
       if(ambiguous) reasons.push('후보가 여러 건입니다. 전표행과 분할 결제 여부를 확인하세요.')
       else if(!row) reasons.push(!tx.length?'ERP 원장을 올려 주세요.':!s.paidOn&&s.total==null?'판독 불가 · 날짜와 금액을 확인하세요.':candidates.length?'거래를 특정하기 어렵습니다. 후보를 확인하세요.':'전표 누락 의심 · 해당 거래를 찾지 못했습니다.')
       if(conflict) reasons.push('사업자번호가 달라 같은 거래인지 확인해야 합니다.')
-      if(s.vat!==null && s.total!==null && s.vat>s.total || s.total!==null && s.vat!==null && s.taxableSupply!==null && s.exempt!==null && s.total!==s.vat+s.taxableSupply+s.exempt) reasons.push('영수증 세부 금액과 총액을 원본에서 확인하세요.')
+      const amountIssue=amountEvidence(s,row,fields,paymentProof)
+      if(amountIssue)reasons.push(amountIssue)
       if(row?.uncertain) reasons.push('비용과 부가세 행의 연결 근거가 부족합니다.')
       if(row && !row.tax) reasons.push('부가세 행이 없습니다. 비용만 있는 거래인지 확인하세요.')
     }
     const uncertain=!!reasons.length || (unverifiedName && !changes.length)
-    if(unverifiedName) reasons.push('사업자번호는 같지만 판독 상호가 다릅니다. 원본의 지점명과 전표의 등록 상호를 확인하세요.')
+    if(unverifiedName) reasons.push((sameBusiness?'사업자번호는 같지만 ':'')+'판독 상호가 다릅니다. 원본의 지점명과 전표의 등록 상호를 확인하세요.')
     const status:Status=uncertain?'확인 필요':changes.length?'불일치':missing.length?'확인 필요':'일치'
     if(s && row && missing.length) reasons.push(missing.map(f=>compareLabels[f.key]).join(', ')+' 값을 확인하세요.')
     if(status==='불일치') reasons.push(changes.map(f=>compareLabels[f.key]).join(', ')+' 값이 다릅니다.')

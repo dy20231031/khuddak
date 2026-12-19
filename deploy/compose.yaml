@@ -4,6 +4,7 @@ services:
       context: ..
     environment:
       KHUDDAK_PUBLIC_ORIGIN: ${KHUDDAK_PUBLIC_ORIGIN:?Set an HTTPS origin}
+      KHUDDAK_ENSWER: "${KHUDDAK_ENSWER:-0}"
     ports:
       - "${KHUDDAK_PUBLISH_IP:-127.0.0.1}:${KHUDDAK_PUBLISH_PORT:-8443}:8787"
     volumes:
