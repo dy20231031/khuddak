@@ -61,6 +61,9 @@ export function EmployeeApp({user,settings}:{user:Employee;settings:Settings}){
   const camera=useRef<HTMLInputElement>(null),picker=useRef<HTMLInputElement>(null)
   const controller=useRef<AbortController|null>(null)
   const locked=useRef(false),key=useRef(crypto.randomUUID())
+  const photoReturn=useRef<{stage:'amount'|'usage';file?:File;origin:string;approval:boolean;key:string}|null>(null)
+  const selection=useRef(0)
+  const [preparing,prepare]=useState(false)
   const image=useObjectURL(file)
   const preview=image||editing?.image?.url
   const approved=editing?.workflow?.state==='approved'
@@ -104,16 +107,30 @@ export function EmployeeApp({user,settings}:{user:Employee;settings:Settings}){
     return ()=>{active=false;controller.current?.abort()}
   },[refresh])
   function go(to:Stage){
+    if(to!=='photo'){selection.current++;prepare(false);photoReturn.current=null}
     setStage(to);setError('');inform('');setRemove(false)
     document.querySelector('.workspace')?.scrollTo({top:0})
     window.scrollTo({top:0})
   }
   function reset(r?:Receipt){
+    selection.current++;prepare(false);photoReturn.current=null
     controller.current?.abort();controller.current=null;edit(r);setReading(false);setFile(undefined);setOrigin('')
     setDraft(r?toDraft(r):blank(user.employeeNo));setExternal('');findPeople('');approve(false);setConflict(false)
     key.current=crypto.randomUUID()
   }
   function start(){reset();go('photo')}
+  function changePhoto(){
+    if(working||reading||editing||(stage!=='amount'&&stage!=='usage'))return
+    photoReturn.current={stage,file,origin,approval,key:key.current}
+    go('photo')
+  }
+  function leavePhoto(){
+    const previous=photoReturn.current
+    if(!previous){reset();go('home');return}
+    controller.current?.abort();controller.current=null;setReading(false)
+    setFile(previous.file);setOrigin(previous.origin);approve(previous.approval);key.current=previous.key
+    go(previous.stage)
+  }
   function clearFilters(){search('');filterBy('all')}
   function changeMonth(value:string){
     if(value===month)return
@@ -127,14 +144,17 @@ export function EmployeeApp({user,settings}:{user:Employee;settings:Settings}){
   function patch(data:Partial<Draft>){
     setDraft(d=>({...d,...data}));key.current=crypto.randomUUID();setError('');approve(false)
   }
-  async function choose(photo?:File){
-    if(!photo)return
+  async function choose(photo:File|Promise<File>){
+    const request=++selection.current
+    prepare(true)
     try{
       setError('')
-      const next=await readPhoto(photo)
+      const next=await readPhoto(await photo)
+      if(selection.current!==request)return
       controller.current?.abort()
       setFile(next);setOrigin('');approve(false);key.current=crypto.randomUUID()
-    }catch(e){setError(reason(e))}
+    }catch(e){if(selection.current===request)setError(reason(e))}
+    finally{if(selection.current===request)prepare(false)}
   }
   async function analyze(retry=false){
     if(!file||reading)return
@@ -239,12 +259,13 @@ export function EmployeeApp({user,settings}:{user:Employee;settings:Settings}){
     <CaptureScreen preview={image?<img src={image} alt="첨부 영수증 미리보기"/>:<div className="shoot-tip">
       <Icon name="scan" size={54}/><span>한 장씩, 네 모서리가 보이게</span>
       <button type="button" onClick={()=>picker.current?.click()}><Icon name="upload"/>사진 파일 선택</button>
-    </div>} onBack={()=>{reset();go('home')}} onShoot={()=>camera.current?.click()}
-    onConfirm={file?()=>void analyze():undefined} busy={reading} error={error}/>
+    </div>} onBack={leavePhoto} onShoot={()=>camera.current?.click()}
+    onConfirm={file?()=>void analyze(!!photoReturn.current):undefined} busy={reading||preparing} error={error}/>
+    {photoReturn.current&&<p className="hint">기존 입력은 유지하고 빈칸만 인식합니다. 이전을 누르면 사진 변경을 취소합니다.</p>}
     <div className="capture-options actions">
-      <button className="btn" disabled={reading} onClick={()=>picker.current?.click()}>{file?'다른 사진 선택':'앨범에서 선택'}</button>
-      <button className="btn" onClick={manual}>{reading?'인식 중단 후 직접 입력':'직접 입력'}</button>
-      {!file&&<button className="link" onClick={async()=>choose(await demoPhoto())}>합성 사진 체험</button>}
+      <button className="btn" disabled={reading||preparing} onClick={()=>picker.current?.click()}>{file?'다른 사진 선택':'앨범에서 선택'}</button>
+      <button className="btn" disabled={preparing} onClick={manual}>{reading?'인식 중단 후 직접 입력':'직접 입력'}</button>
+      {!file&&<button className="link" disabled={preparing} onClick={()=>void choose(demoPhoto())}>합성 사진 체험</button>}
     </div>
   </div>
 
@@ -300,7 +321,7 @@ export function EmployeeApp({user,settings}:{user:Employee;settings:Settings}){
 
   return <div className="entry">
     <div className="headline"><div>
-      <button disabled={working||reading} className="link back" onClick={()=>stage==='usage'?go('amount'):go(editing?'history':'photo')}><Icon name="back"/>이전</button>
+      <button disabled={working||reading} className="link back" onClick={()=>stage==='usage'?go('amount'):editing?go('history'):changePhoto()}><Icon name="back"/>이전</button>
       <h1>{approved?'승인된 영수증':returned?'영수증 보완':editing?'영수증 수정':'영수증 등록'}</h1></div>
       <button disabled={working||reading} className="btn" onClick={()=>{if(editing||!draft.merchantName||confirm('입력 내용을 지우고 내역으로 돌아갈까요?')){reset();go('history')}}}>내역으로</button>
     </div>
@@ -308,7 +329,7 @@ export function EmployeeApp({user,settings}:{user:Employee;settings:Settings}){
       <aside className="panel original">
         <div className="section-title"><h2>첨부 사진</h2>{origin&&<Flag value={origin}/>}</div>
         {preview?<OriginalViewer src={preview} title="첨부 영수증" thumbnail="영수증 원본"/>:<div className="empty"><Icon name="file" size={36}/><span>첨부된 사진이 없습니다.</span></div>}
-        {!editing&&<button className="btn" disabled={reading} onClick={()=>go('photo')}><Icon name="upload"/>{file?'사진 변경':'사진 첨부'}</button>}
+        {!editing&&<button className="btn" disabled={reading||working} onClick={changePhoto}><Icon name="upload"/>{file?'사진 변경':'사진 첨부'}</button>}
         {file&&!editing&&stage==='amount'&&origin==='직접 입력'&&<button type="button" className="btn" disabled={reading||working}
           onClick={()=>void analyze(true)}>{reading?'인식 중…':'빈칸만 로컬 OCR 재시도'}</button>}
         <div className="identity"><b>{user.name}</b><small>{user.department} · {user.employeeNo}</small></div>
