@@ -1,6 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { mkdtempSync, rmSync } from 'node:fs'
+import { DatabaseSync } from 'node:sqlite'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createApp } from '../src/app.ts'
@@ -51,16 +52,18 @@ test('중복 판정은 강한 중복·의심·정상 별도 결제를 구분하�
   const draft = { ...candidate, employeeNormalized: '1001' }
   assert.equal(judgeReceiptDuplicate(draft, 'img-b', []).state, 'none')
   assert.deepEqual(judgeReceiptDuplicate(draft, 'img-b', [candidate]), { state: 'strong', duplicateOf: 'existing-1', reasons: ['SAME_APPROVAL_AND_AMOUNT'] })
-  // Date-only changes on the same business + approval + amounts are still the same card transaction.
-  assert.equal(judgeReceiptDuplicate({ ...draft, paidOn: '2026-11-19' }, 'img-b', [candidate]).state, 'strong')
+  // Same approval/business/total but a changed payment date is a suspect (excluded until an administrator confirms).
+  assert.deepEqual(judgeReceiptDuplicate({ ...draft, paidOn: '2026-11-19' }, 'img-b', [candidate]), { state: 'suspect', duplicateOf: 'existing-1', reasons: ['SAME_APPROVAL_DIFFERENT_DATE'] })
   // Another employee is detected DB-wide, but the existing receipt id is not exposed.
   assert.deepEqual(judgeReceiptDuplicate({ ...draft, employeeNormalized: 'A2002' }, 'img-b', [candidate]), { state: 'strong', duplicateOf: null, reasons: ['SAME_APPROVAL_AND_AMOUNT'] })
   // Identical image bytes are strong even when approval/amount metadata differs.
   assert.deepEqual(judgeReceiptDuplicate({ ...draft, approvalNo: '00009999', total: 1, vat: 0, taxableSupply: 1, exempt: 0 }, 'img-a', [candidate]).reasons, ['SAME_IMAGE'])
   assert.equal(judgeReceiptDuplicate({ ...draft, approvalNo: '00001002' }, 'img-b', [candidate]).state, 'none')
   assert.equal(judgeReceiptDuplicate({ ...draft, employeeNormalized: 'A2002', approvalNo: '00001002' }, 'img-b', [candidate]).state, 'none')
-  // Same approval with different amounts is a suspicion, not an automatic strong block.
-  assert.deepEqual(judgeReceiptDuplicate({ ...draft, vat: 900, taxableSupply: 10100 }, 'img-b', [candidate]), { state: 'suspect', duplicateOf: 'existing-1', reasons: ['SAME_APPROVAL_DIFFERENT_AMOUNT'] })
+  // Same actual payment date + business + approval + total is strong even when the tax split differs.
+  assert.deepEqual(judgeReceiptDuplicate({ ...draft, vat: 900, taxableSupply: 10100 }, 'img-b', [candidate]), { state: 'strong', duplicateOf: 'existing-1', reasons: ['SAME_APPROVAL_AND_AMOUNT'] })
+  // Same approval with a different total is a suspicion, not an automatic strong block.
+  assert.deepEqual(judgeReceiptDuplicate({ ...draft, total: 17000, vat: 900, taxableSupply: 10100 }, 'img-b', [candidate]), { state: 'suspect', duplicateOf: 'existing-1', reasons: ['SAME_APPROVAL_DIFFERENT_AMOUNT'] })
   // Missing approval number with identical business/date/total/vat is a suspicion.
   const noApproval = { ...candidate, id: 'existing-2', approvalNo: null, imageHash: null }
   assert.deepEqual(judgeReceiptDuplicate({ ...draft, approvalNo: null }, null, [noApproval]), { state: 'suspect', duplicateOf: 'existing-2', reasons: ['SAME_BUSINESS_DATE_AMOUNT'] })
@@ -86,9 +89,10 @@ test('강한 중복은 다른 키·결제일 변경·타 사원·동시 요청·
   assert.ok(duplicate.body.error.details.reasons.includes('SAME_APPROVAL_AND_AMOUNT'))
 
   const movedDate = await post(baseUrl, { ...base, paidOn: '2026-11-19' }, 'key-3')
-  assert.equal(movedDate.status, 409)
-  assert.equal(movedDate.body.error.code, 'DUPLICATE_RECEIPT')
-  assert.equal(movedDate.body.error.details.duplicateOf, firstId)
+  assert.equal(movedDate.status, 201)
+  assert.equal(movedDate.body.receipt.duplicateState, 'suspect')
+  assert.equal(movedDate.body.receipt.duplicateOf, firstId)
+  assert.equal(movedDate.body.receipt.settlementEligible, false)
 
   const otherEmployee = await post(baseUrl, { ...base, employeeNo: 'A-2002' }, 'key-4')
   assert.equal(otherEmployee.status, 409)
@@ -208,4 +212,41 @@ test('의심 중복은 저장하되 정산·엑셀에서 제외하고 수정·�
   const replaySuspect = await post(base2, { ...suspectInput, merchantName: '합성 의심 B' }, 'sus-b')
   assert.equal(replaySuspect.status, 410)
   assert.equal(replaySuspect.body.error.code, 'IDEMPOTENCY_KEY_GONE')
+})
+
+test('기존 DB의 중복 데이터도 재시작 시 의심으로 편입되고 관리자 별도 거래 확인으로 정산 복귀한다', async (t) => {
+  const { dataDir, baseUrl, clients, app } = await start(t)
+  const first = await post(baseUrl, base, 'legacy-1')
+  assert.equal(first.status, 201)
+  const second = await post(baseUrl, { ...base, approvalNo: '00008000', merchantName: '합성 기존 중복', businessNo: '888-88-88888', total: 10000, taxableSupply: 8000, exempt: 1000, vat: 1000 }, 'legacy-2')
+  assert.equal(second.status, 201)
+  const firstId = first.body.receipt.id
+  const secondId = second.body.receipt.id
+  await app.close()
+  clients.length = 0
+  // Simulate a legacy row pair that already existed before duplicate columns were evaluated.
+  const db = new DatabaseSync(join(dataDir, 'khuddak.sqlite'))
+  try {
+    db.prepare(`UPDATE receipts SET business_no = ?, business_no_normalized = ?, paid_on = ?, approval_no = ?,
+      total = ?, taxable_supply = ?, exempt = ?, vat = ?, expense_amount = ?, duplicate_state = 'none', duplicate_of = NULL WHERE id = ?`)
+      .run('000-00-00000', '0000000000', '2026-12-19', '00001001', 16000, 10000, 5000, 1000, 15000, secondId)
+  } finally {
+    db.close()
+  }
+  const reopened = createApp({ dataDir })
+  clients.push(reopened)
+  const port2 = await reopened.listen(0, '127.0.0.1')
+  const base2 = `http://127.0.0.1:${port2}/api`
+  const list = await (await fetch(base2 + '/receipts?month=2026-12')).json() as any
+  const legacyDup = list.items.find((item: any) => item.id === secondId)
+  assert.equal(legacyDup.duplicateState, 'suspect')
+  assert.equal(legacyDup.duplicateOf, firstId)
+  const summary = await (await fetch(base2 + '/summary?month=2026-12')).json() as any
+  assert.deepEqual([summary.total.receiptCount, summary.total.totalAmount], [1, 16000])
+  // Administrator explicitly confirms it is a separate transaction -> settlement eligible again.
+  const resolved = reopened.store.resolveDuplicateSuspect(secondId, 'distinct')
+  assert.equal(resolved?.duplicateState, 'none')
+  assert.equal(resolved?.settlementEligible, true)
+  const summary2 = await (await fetch(base2 + '/summary?month=2026-12')).json() as any
+  assert.deepEqual([summary2.total.receiptCount, summary2.total.totalAmount], [2, 32000])
 })

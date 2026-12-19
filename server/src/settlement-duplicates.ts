@@ -6,6 +6,7 @@ export type ReceiptDuplicateState = 'none' | 'suspect'
 export type ReceiptDuplicateReason =
   | 'SAME_IMAGE'
   | 'SAME_APPROVAL_AND_AMOUNT'
+  | 'SAME_APPROVAL_DIFFERENT_DATE'
   | 'SAME_APPROVAL_DIFFERENT_AMOUNT'
   | 'SAME_BUSINESS_DATE_AMOUNT'
 
@@ -40,9 +41,9 @@ function sameAmounts(a: ReceiptDuplicateDraft | ReceiptDuplicateCandidate, b: Re
 /**
  * Strong duplicate -> reject atomically with 409 DUPLICATE_RECEIPT.
  *   - identical non-empty image SHA-256 (any employee), or
- *   - same businessNo + paidOn + non-empty approvalNo + identical total/vat/taxableSupply/exempt amount tuple.
+ *   - same businessNo + paidOn + non-empty approvalNo + same non-null total (the same card transaction).
  * Suspect duplicate -> store, but exclude from settlement until an administrator confirms.
- *   - same businessNo + paidOn + approvalNo with different amounts, or
+ *   - same businessNo + approvalNo but different payment date or amount (including month-dodging date edits), or
  *   - same businessNo + paidOn + non-null total & vat with at least one side missing approvalNo.
  * Same total with different non-empty approval numbers (or different businessNo/paidOn) is not a duplicate.
  */
@@ -66,10 +67,15 @@ export function judgeReceiptDuplicate(
       draft.businessNoNormalized === candidate.businessNoNormalized && draft.paidOn === candidate.paidOn
     const bothApproval = draft.approvalNo !== null && candidate.approvalNo !== null
     const sameApproval = bothApproval && draft.approvalNo === candidate.approvalNo
-    // The same merchant + approval number is the same card transaction even if a different payment month/date is entered.
+    // Strong only when the actual payment date and total also match; a changed date or amount is a suspect.
     if (sameBusiness && sameApproval) {
-      if (sameAmounts(draft, candidate)) strongReasons.push('SAME_APPROVAL_AND_AMOUNT')
-      else suspectReasons.push('SAME_APPROVAL_DIFFERENT_AMOUNT')
+      if (draft.paidOn === candidate.paidOn && draft.total !== null && draft.total === candidate.total) {
+        strongReasons.push('SAME_APPROVAL_AND_AMOUNT')
+      } else if (draft.paidOn !== candidate.paidOn) {
+        suspectReasons.push('SAME_APPROVAL_DIFFERENT_DATE')
+      } else {
+        suspectReasons.push('SAME_APPROVAL_DIFFERENT_AMOUNT')
+      }
     } else if (
       sameKey &&
       draft.total !== null &&
