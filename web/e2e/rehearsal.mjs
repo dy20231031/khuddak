@@ -203,6 +203,9 @@ try{
   await login(second,'employee','A-2002')
   await see(second,'이달에 등록된 영수증이 없습니다.')
   for(const [client,store,number] of [[phone,'가상편의점','00001234'],[second,'가상서점','00005678']]){
+    await client.evaluate(()=>{window.receiptClicks=0
+      document.addEventListener('click',e=>{if(e.isTrusted)window.receiptClicks++},{capture:true})})
+    const started=performance.now()
     if(client===phone){
       await click(client,'영수증 등록')
       await click(client,'합성 사진 체험')
@@ -219,6 +222,8 @@ try{
     await client.getByRole('checkbox').check()
     await click(client,'등록 완료')
     await see(client,'영수증을 등록했습니다.')
+    console.log(client===phone?'모바일 폭':'PC','합성 1건 등록 자동화',Math.round(performance.now()-started),'ms',
+      await client.evaluate(()=>window.receiptClicks),'click events (fill/selectOption 제외)')
     await client.getByRole('button',{name:new RegExp(store)}).first().waitFor()
     assert.equal(await button(client,'사원 제출함').count(),0)
   }

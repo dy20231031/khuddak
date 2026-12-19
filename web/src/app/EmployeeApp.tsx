@@ -262,7 +262,7 @@ export function EmployeeApp({user,settings}:{user:Employee;settings:Settings}){
           {duplicate&&<Alert>같은 승인번호·사업자번호·결제일의 등록 내역이 있습니다.</Alert>}
           <div className="actions between">
             {editing&&!approved&&<button disabled={working||reading} className="btn danger" onClick={()=>setRemove(true)}>삭제</button>}
-            <button className="btn primary" onClick={()=>validate()?setError(validate()):go('usage')}>{approved?'사용 정보 보기':'사용 정보 입력'}<Icon name="next"/></button>
+            <button className="btn primary" disabled={reading} onClick={()=>validate()?setError(validate()):go('usage')}>{approved?'사용 정보 보기':'사용 정보 입력'}<Icon name="next"/></button>
           </div>
           {remove&&<div className="delete" role="alert"><strong>첨부 사진과 내역을 삭제할까요?</strong>
             <div className="actions"><button disabled={working||reading} className="btn" onClick={()=>setRemove(false)}>취소</button>

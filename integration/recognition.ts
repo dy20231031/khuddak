@@ -1,8 +1,10 @@
-import {won} from '../web/src/core/review.ts'
+
 import {ValidationError} from '../server/src/domain.ts'
 
 export type Provider = 'LOCAL_OCR' | 'EXTERNAL_API' | 'COMPANY_LLM'
 type Fields = Record<string,unknown>
+// The runtime image contains only compiled frontend assets. No web source import here.
+const won = (v:unknown)=>typeof v==='number' && Number.isSafeInteger(v) && v>=0 ? v : null
 const text = (v:unknown)=>typeof v==='string' && v.trim() ? v.trim() : null
 
 // Only receipt observations cross this boundary. Never infer unread fields from ledger data.
@@ -19,7 +21,7 @@ export function observation(provider:Provider, data:Fields) {
     location:text(data.location),file:text(data.file),missing,
     reasons:[...(warning?[warning]:[]),...missing.map(k=>k+' 미인식')],
     warning,source:provider==='LOCAL_OCR'?'로컬 OCR':provider==='COMPANY_LLM'?'사내 LLM':'외부 API',
-    ...(provider==='LOCAL_OCR'?{fingerprint:data.fingerprint,snippets:data.snippets}:{})}
+    ...(provider==='LOCAL_OCR'?{fingerprint:data.fingerprint,snippets:data.snippets,position:won(data.position)}:{})}
 }
 
 // Optional connector only for explicitly approved synthetic data. No network default or retry.
