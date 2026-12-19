@@ -23,6 +23,7 @@ import {
 import { createSyntheticLookup, type LookupCatalog } from './lookup.ts'
 import { parseMultipart, readBody, type MultipartFile } from './multipart.ts'
 import { buildXlsx, type CellValue, type SheetSpec } from './xlsx.ts'
+import { MOBILE_EXPORT_MAPPING_VERSION, MOBILE_MAPPING_SUMMARY, mobileDraftSheets } from './mobile-export.ts'
 
 export type AppOptions = {
   dataDir: string
@@ -513,6 +514,23 @@ export function createApp(options: AppOptions) {
       return
     }
 
+    if (method === 'GET' && path === '/api/exports/receipts-mobile-draft.xlsx') {
+      const filters = parseFilters(url.searchParams)
+      const receipts = store.listReceipts(filters)
+      const workbook = buildXlsx(mobileDraftSheets(receipts))
+      const label = filters.month ?? 'all'
+      response.writeHead(200, {
+        ...baseHeaders(),
+        'Content-Type': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+        'Content-Length': workbook.length,
+        'Content-Disposition': `attachment; filename="receipts-mobile-draft-${label}.xlsx"`,
+        'X-Mobile-Mapping-Version': MOBILE_EXPORT_MAPPING_VERSION,
+        'X-Mobile-Mapped-Columns': `${MOBILE_MAPPING_SUMMARY.confirmedColumns}/${MOBILE_MAPPING_SUMMARY.totalColumns}`,
+        'X-Mobile-Pending-Columns': `${MOBILE_MAPPING_SUMMARY.pendingColumns}/${MOBILE_MAPPING_SUMMARY.totalColumns}`,
+      })
+      response.end(workbook)
+      return
+    }
     if (method === 'GET' && path === '/api/exports/receipts.xlsx') {
       const filters = parseFilters(url.searchParams)
       const receipts = store.listReceipts(filters)

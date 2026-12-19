@@ -8,6 +8,6 @@
   },
   "scripts": {
     "start": "node --disable-warning=ExperimentalWarning --experimental-strip-types src/index.ts",
-    "test": "node --disable-warning=ExperimentalWarning --experimental-strip-types --test test/domain.test.ts test/api.test.ts"
+    "test": "node --disable-warning=ExperimentalWarning --experimental-strip-types --test test/domain.test.ts test/api.test.ts test/mobile-export.test.ts"
   }
 }
