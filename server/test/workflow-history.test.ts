@@ -10,23 +10,26 @@ import { createSyntheticLookup } from '../src/lookup.ts'
 const lookup = createSyntheticLookup()
 
 function makeDraft(overrides: Record<string, unknown> = {}): ReceiptDraft {
+  const defaults = {
+    employeeNo: '1001',
+    merchantName: '합성 가맹점 A',
+    businessNo: '000-00-00000',
+    paidOn: '2026-12-19',
+    approvalNo: '00001001',
+    total: 16000,
+    taxableSupply: 10000,
+    exempt: 5000,
+    vat: 1000,
+    purposeAccount: 'SYN-EXP-01',
+    purposeSubAccount: 'SYN-EXP-01-01',
+    projectId: 'SYN-PRJ-001',
+    companions: [{ type: 'external', name: '합성 외부인' }],
+  }
+  const merged = { ...defaults, ...overrides }
+  // Distinct employee receipts keep distinct approval numbers so they are not duplicate-settlement candidates.
+  if (merged.employeeNo === 'A-2002' && !('approvalNo' in overrides)) merged.approvalNo = '00002002'
   return validateReceiptInput(
-    {
-      employeeNo: '1001',
-      merchantName: '합성 가맹점 A',
-      businessNo: '000-00-00000',
-      paidOn: '2026-12-19',
-      approvalNo: '00001001',
-      total: 16000,
-      taxableSupply: 10000,
-      exempt: 5000,
-      vat: 1000,
-      purposeAccount: 'SYN-EXP-01',
-      purposeSubAccount: 'SYN-EXP-01-01',
-      projectId: 'SYN-PRJ-001',
-      companions: [{ type: 'external', name: '합성 외부인' }],
-      ...overrides,
-    },
+    merged,
     lookup,
   )
 }

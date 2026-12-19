@@ -140,9 +140,15 @@ function resolveTimeoutMs(value: number | undefined): number {
 }
 
 function demoReceiptsForMonth(month: string): DemoReceiptInput[] {
+  const [year, monthNumber] = month.split('-').map(Number)
   return DEMO_RECEIPTS.map(({ paidDay, ...receipt }) => ({
     ...receipt,
     paidOn: `${month}-${String(paidDay).padStart(2, '0')}`,
+    // Different synthetic months must not reuse the same card approval number under duplicate-settlement rules.
+    approvalNo:
+      receipt.approvalNo === null || month === DEFAULT_MONTH
+        ? receipt.approvalNo
+        : String(Number(receipt.approvalNo) + (year - 2026) * 1200 + monthNumber * 10).padStart(8, '0'),
   }))
 }
 

@@ -236,8 +236,10 @@ test('1. JSON 등록은 201, 같은 키 재전송은 200과 같은 receipt.id이
   assert.equal(list.count, 1)
   assert.equal(list.items[0].id, created.id)
 
-  // 다른 키로 같은 내용을 보내면 별도의 새 영수증이 된다.
-  const secondResponse = await postJson(base, payload, { idempotencyKey: 'json-key-2' })
+  // 다른 키로 같은 내용을 보내면 중복 정산으로 차단되고, 다른 승인번호의 별도 결제는 새 영수증이 된다.
+  await expectError(await postJson(base, payload, { idempotencyKey: 'json-key-2' }), 409, 'DUPLICATE_RECEIPT')
+  assert.equal(countRows(dataDir, 'receipts'), 1)
+  const secondResponse = await postJson(base, receiptInput({ approvalNo: '00001002' }), { idempotencyKey: 'json-key-2' })
   assert.equal(secondResponse.status, 201)
   const second = (await bodyAs<{ receipt: Receipt }>(secondResponse)).receipt
   assert.notEqual(second.id, created.id)
@@ -291,7 +293,7 @@ test('2. 같은 키에 다른 내용·배열 순서 변경은 409 IDEMPOTENCY_KE
   assert.equal((await bodyAs<{ receipt: Receipt }>(replayResponse)).receipt.id, created.id)
 
   // 키 없이 다른 내용을 보내면 기존 키와 무관하게 새로 등록된다.
-  const withoutKeyResponse = await postJson(base, receiptInput({ merchantName: '합성 가맹점 키 없음' }))
+  const withoutKeyResponse = await postJson(base, receiptInput({ merchantName: '합성 가맹점 키 없음', approvalNo: '00001003' }))
   assert.equal(withoutKeyResponse.status, 201)
   const withoutKey = (await bodyAs<{ receipt: Receipt }>(withoutKeyResponse)).receipt
   assert.notEqual(withoutKey.id, created.id)
@@ -373,10 +375,11 @@ test('4. 같은 키의 동시 JSON·multipart 요청은 하나만 201이고 나�
   assert.equal(countRows(dataDir, 'receipts'), 1)
   assert.equal(countRows(dataDir, 'receipt_idempotency'), 1)
 
+  const multipartPayload = receiptInput({ approvalNo: '00001002', merchantName: '합성 가맹점 B' })
   const multipartResponses = await Promise.all(
     Array.from({ length: 8 }, (_, index) =>
       postMultipart(base, 'race-multipart', {
-        metadata: payload,
+        metadata: multipartPayload,
         image: pngBytes,
         filename: `race-${index}.png`,
         imageFirst: index % 2 === 0,
@@ -532,7 +535,7 @@ test('7. Idempotency-Key는 대소문자 없는 헤더명·trim 후 1~200자이�
   const payload = receiptInput()
 
   const noHeaderFirst = await postJson(base, payload)
-  const noHeaderSecond = await postJson(base, payload)
+  const noHeaderSecond = await postJson(base, receiptInput({ approvalNo: '00001002' }))
   assert.equal(noHeaderFirst.status, 201)
   assert.equal(noHeaderSecond.status, 201)
   const noHeaderFirstReceipt = (await bodyAs<{ receipt: Receipt }>(noHeaderFirst)).receipt
@@ -541,30 +544,34 @@ test('7. Idempotency-Key는 대소문자 없는 헤더명·trim 후 1~200자이�
   assert.equal(countRows(dataDir, 'receipt_idempotency'), 0)
 
   // 헤더 이름은 소문자/대문자 어느 쪽이어도 같은 키로 취급한다.
-  const lowercaseHeader = await rawJsonPost(base, { 'idempotency-key': 'case-key' }, payload)
+  const casePayload = receiptInput({ approvalNo: '00001003' })
+  const lowercaseHeader = await rawJsonPost(base, { 'idempotency-key': 'case-key' }, casePayload)
   assert.equal(lowercaseHeader.status, 201)
-  const uppercaseHeader = await rawJsonPost(base, { 'IDEMPOTENCY-KEY': 'case-key' }, payload)
+  const uppercaseHeader = await rawJsonPost(base, { 'IDEMPOTENCY-KEY': 'case-key' }, casePayload)
   assert.equal(uppercaseHeader.status, 200)
   assert.equal(uppercaseHeader.body.receipt.id, lowercaseHeader.body.receipt.id)
 
   // 앞뒤 공백은 제거한 값으로 저장·비교한다.
-  const padded = await rawJsonPost(base, { 'Idempotency-Key': '   trim-key   ' }, payload)
+  const trimPayload = receiptInput({ approvalNo: '00001004' })
+  const padded = await rawJsonPost(base, { 'Idempotency-Key': '   trim-key   ' }, trimPayload)
   assert.equal(padded.status, 201)
-  const trimmed = await rawJsonPost(base, { 'Idempotency-Key': 'trim-key' }, payload)
+  const trimmed = await rawJsonPost(base, { 'Idempotency-Key': 'trim-key' }, trimPayload)
   assert.equal(trimmed.status, 200)
   assert.equal(trimmed.body.receipt.id, padded.body.receipt.id)
 
   const maxKey = 'a'.repeat(200)
-  const maxCreated = await rawJsonPost(base, { 'Idempotency-Key': maxKey }, payload)
+  const maxPayload = receiptInput({ approvalNo: '00001005' })
+  const maxCreated = await rawJsonPost(base, { 'Idempotency-Key': maxKey }, maxPayload)
   assert.equal(maxCreated.status, 201)
-  const maxReplayed = await rawJsonPost(base, { 'Idempotency-Key': maxKey }, payload)
+  const maxReplayed = await rawJsonPost(base, { 'Idempotency-Key': maxKey }, maxPayload)
   assert.equal(maxReplayed.status, 200)
   assert.equal(maxReplayed.body.receipt.id, maxCreated.body.receipt.id)
 
   const paddedMaxKey = `  ${'c'.repeat(200)}  `
-  const paddedMaxCreated = await rawJsonPost(base, { 'Idempotency-Key': paddedMaxKey }, payload)
+  const paddedMaxPayload = receiptInput({ approvalNo: '00001006' })
+  const paddedMaxCreated = await rawJsonPost(base, { 'Idempotency-Key': paddedMaxKey }, paddedMaxPayload)
   assert.equal(paddedMaxCreated.status, 201)
-  const paddedMaxReplayed = await rawJsonPost(base, { 'Idempotency-Key': 'c'.repeat(200) }, payload)
+  const paddedMaxReplayed = await rawJsonPost(base, { 'Idempotency-Key': 'c'.repeat(200) }, paddedMaxPayload)
   assert.equal(paddedMaxReplayed.status, 200)
   assert.equal(paddedMaxReplayed.body.receipt.id, paddedMaxCreated.body.receipt.id)
 
