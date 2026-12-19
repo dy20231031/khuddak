@@ -523,11 +523,8 @@ export function createApp(options: AppOptions) {
       if (participantSelf) {
         if (method !== 'GET' || path.startsWith('/api/exports/')) refuse()
         // Prevent a participant from probing the payer's identity via personal filters.
-        if (
-          requested ||
-          (url.searchParams.get('employeeName') ?? '').trim() ||
-          (url.searchParams.get('department') ?? '').trim()
-        ) {
+        // An employee's own employeeNo is harmless and is removed so it is not treated as payer scope.
+        if ((url.searchParams.get('employeeName') ?? '').trim() || (url.searchParams.get('department') ?? '').trim()) {
           refuse()
         }
         url.searchParams.delete('employeeNo')
@@ -864,7 +861,7 @@ export function createApp(options: AppOptions) {
     if (method === 'GET' && path === '/api/exports/receipts-mobile-draft.xlsx') {
       const scope = parseExportScope(url.searchParams)
       const filters = parseFilters(url.searchParams, lookup)
-      const effective = scope === 'all' ? { ...filters, status: undefined } : filters
+      const effective = scope !== 'legacy' && scope !== 'current' ? { ...filters, status: undefined } : filters
       const source = queryReceipts(store, effective, owner)
       const receipts = selectExportReceipts(source, scope)
       const mapping = exportSummary(lookup)
@@ -902,7 +899,7 @@ export function createApp(options: AppOptions) {
     if (method === 'GET' && path === '/api/exports/receipts.xlsx') {
       const scope = parseExportScope(url.searchParams)
       const filters = parseFilters(url.searchParams, lookup)
-      const effective = scope === 'all' ? { ...filters, status: undefined } : filters
+      const effective = scope !== 'legacy' && scope !== 'current' ? { ...filters, status: undefined } : filters
       const source = queryReceipts(store, effective, owner)
       const receipts = selectExportReceipts(source, scope)
       const summary = summarize(receipts, filters)
