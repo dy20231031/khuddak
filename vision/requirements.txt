@@ -1,0 +1,7 @@
+rapidocr==3.10.1
+onnxruntime==1.32.0
+numpy==2.3.5
+pillow==13.0.0
+pypdfium2==5.15.2
+opencv-python-headless==5.1.0.95
+defusedxml==0.7.1
