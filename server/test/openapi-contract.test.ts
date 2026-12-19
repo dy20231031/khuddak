@@ -14,6 +14,12 @@ const appPath = join(serverDir, 'src', 'app.ts')
 const openapiRaw = readFileSync(openapiPath, 'utf8')
 const appSource = readFileSync(appPath, 'utf8')
 
+function normalizeLineEndings(source: string): string {
+  return source.replace(/\r\n/g, '\n')
+}
+
+const openapiText = normalizeLineEndings(openapiRaw)
+
 // 외부 YAML 패키지 없이 이 계약 문서가 쓰는 YAML 부분집합만 엄격하게 읽는다.
 // 매핑, 시퀀스, 중첩 블록, 한 줄 인라인 배열/객체, 단일·이중 따옴표 문자열, 주석을 지원한다.
 type YamlLine = { indent: number; content: string; lineNo: number }
@@ -413,7 +419,7 @@ function parseYaml(source: string): JsonValue {
   return new MiniYamlParser(source).parseDocument()
 }
 
-const document = parseYaml(openapiRaw)
+const document = parseYaml(openapiText)
 
 const HTTP_METHODS = ['get', 'put', 'post', 'delete', 'options', 'head', 'patch', 'trace'] as const
 
@@ -636,11 +642,16 @@ function assertErrorEnvelopeResponse(operation: JsonObject, status: string, labe
   assert.strictEqual(deref(media.schema), getSchema('ErrorEnvelope'), `${label} ${status} 오류는 ErrorEnvelope여야 합니다.`)
 }
 
+test('YAML 파서는 LF와 CRLF 문서를 같은 계약으로 읽는다', () => {
+  assert.equal(/\r(?!\n)/.test(openapiRaw), false, '단독 CR 줄바꿈은 허용하지 않습니다.')
+  assert.deepEqual(parseYaml(openapiText.replace(/\n/g, '\r\n')), document)
+})
+
 test('openapi.yaml은 OpenAPI 3.1.0 YAML이고 모든 경로·오퍼레이션·오류 응답·태그·매개변수가 계약을 이룬다', () => {
   assert.notEqual(openapiRaw.charCodeAt(0), 0xfeff, 'UTF-8 BOM 없이 저장해야 합니다.')
-  assert.equal(openapiRaw.includes('\r'), false, '줄바꿈은 LF여야 합니다.')
-  assert.throws(() => JSON.parse(openapiRaw), 'JSON이 아니라 YAML이어야 합니다.')
-  assert.match(openapiRaw, /^openapi: 3\.1\.0$/m)
+  assert.equal(/\r(?!\n)/.test(openapiRaw), false, '줄바꿈은 LF 또는 CRLF여야 합니다.')
+  assert.throws(() => JSON.parse(openapiText), 'JSON이 아니라 YAML이어야 합니다.')
+  assert.match(openapiText, /^openapi: 3\.1\.0$/m)
   assert.equal(api.openapi, '3.1.0')
 
   const info = asObject(api.info, 'info')
@@ -987,7 +998,10 @@ test('ERP·원장 미리보기 스키마는 blocker/warning·미매핑 null을 �
   const persisted = asObject(previewResponseProps.persisted, 'ErpLedgerPreviewResponse.persisted')
   assert.equal(persisted.const, false, 'persisted는 항상 false여야 합니다.')
   assert.match(asString(persisted.description, 'persisted.description'), /저장하지 않/)
-  assert.match(asString(previewResponse.description, 'ErpLedgerPreviewResponse.description'), /persisted:false/)
+  const previewResponseDescription = asString(previewResponse.description, 'ErpLedgerPreviewResponse.description')
+  assert.match(previewResponseDescription, /persisted:false/)
+  assert.match(previewResponseDescription, /description은 항상 null/)
+  assert.match(previewResponseDescription, /workbook\.sheets에서 제외/)
   const fileNameTypes = typesOf(previewResponseProps.fileName)
   assert.ok(fileNameTypes.has('string') && fileNameTypes.has('null'))
   const previewSize = asObject(previewResponseProps.size, 'ErpLedgerPreviewResponse.size')
@@ -995,6 +1009,13 @@ test('ERP·원장 미리보기 스키마는 blocker/warning·미매핑 null을 �
   assert.equal(previewSize.maximum, 15728640)
   assertRefersTo(previewResponseProps, 'workbook', 'ErpLedgerWorkbook', 'ErpLedgerPreviewResponse')
   assertRefersTo(previewResponseProps, 'ledger', 'ErpLedgerPreview', 'ErpLedgerPreviewResponse')
+
+  const workbook = getSchema('ErpLedgerWorkbook')
+  const workbookSheets = asObject(propsOf(workbook, 'ErpLedgerWorkbook').sheets, 'ErpLedgerWorkbook.sheets')
+  const workbookSheetsDescription = asString(workbookSheets.description, 'ErpLedgerWorkbook.sheets.description')
+  for (const needle of ['NFKC', '수정후', '정답', '교정후', 'corrected', 'answerkey', '제외']) {
+    assert.ok(workbookSheetsDescription.includes(needle), `ErpLedgerWorkbook.sheets 설명에 ${needle}가 필요합니다.`)
+  }
 
   const ledger = getSchema('ErpLedgerPreview')
   assertRequiredExactly(ledger, ['sheetName', 'headerRow', 'columnsMapped', 'rowsParsed', 'summary', 'rows', 'vouchers', 'issues'], 'ErpLedgerPreview')
@@ -1014,7 +1035,23 @@ test('ERP·원장 미리보기 스키마는 blocker/warning·미매핑 null을 �
   ], 'ErpLedgerRow')
   const rowProps = propsOf(row, 'ErpLedgerRow')
   assert.deepEqual(asObject(rowProps.kind, 'ErpLedgerRow.kind').enum, ['expense', 'vat', 'payable', 'other'])
-  for (const field of ['managementAmount2', 'debit', 'credit']) {
+  const descriptionSchema = asObject(rowProps.description, 'ErpLedgerRow.description')
+  assert.deepEqual([...typesOf(descriptionSchema)], ['null'], 'ErpLedgerRow.description은 항상 null이어야 합니다.')
+  assert.match(asString(descriptionSchema.description, 'ErpLedgerRow.description.description'), /항상 null/)
+  const managementItem2Schema = asObject(rowProps.managementItem2, 'ErpLedgerRow.managementItem2')
+  const managementItem2Types = typesOf(managementItem2Schema)
+  assert.ok(managementItem2Types.has('string') && managementItem2Types.has('null'), 'ErpLedgerRow.managementItem2은(는) 문자열 또는 null이어야 합니다.')
+  const managementItem2Description = asString(managementItem2Schema.description, 'ErpLedgerRow.managementItem2.description')
+  assert.match(managementItem2Description, /kind === 'vat'/)
+  assert.match(managementItem2Description, /항상 null/)
+  assert.match(managementItem2Description, /expense·payable·other/)
+  const managementAmount2Schema = asObject(rowProps.managementAmount2, 'ErpLedgerRow.managementAmount2')
+  const managementAmount2Types = typesOf(managementAmount2Schema)
+  assert.ok(managementAmount2Types.has('integer') && managementAmount2Types.has('null'), 'ErpLedgerRow.managementAmount2은(는) 정수 또는 null이어야 합니다.')
+  const managementAmount2Description = asString(managementAmount2Schema.description, 'ErpLedgerRow.managementAmount2.description')
+  assert.match(managementAmount2Description, /kind === 'vat'/)
+  assert.match(managementAmount2Description, /나머지 kind는 항상 null/)
+  for (const field of ['debit', 'credit']) {
     const types = typesOf(rowProps[field])
     assert.ok(types.has('integer') && types.has('null'), `ErpLedgerRow.${field}은(는) 정수 또는 null이어야 합니다.`)
   }
@@ -1095,7 +1132,11 @@ test('ERP·원장 미리보기 스키마는 blocker/warning·미매핑 null을 �
 
   const previewOperation = getOperation('POST', '/api/erp/xlsx/preview')
   const previewDescription = asString(previewOperation.description, 'preview description')
-  for (const needle of ['persisted:false', '합성 fixture', 'APPROVAL_NO_NOT_MAPPED', 'exempt']) {
+  for (const needle of [
+    'persisted:false', '합성 fixture', 'APPROVAL_NO_NOT_MAPPED', 'exempt',
+    '정답·수정 후 시트', '수정후', 'answerkey', 'LEDGER_SHEET_NOT_FOUND',
+    'description은 항상 null', "managementItem2는 kind === 'vat'",
+  ]) {
     assert.ok(previewDescription.includes(needle), `ERP 원장 미리보기 설명에 ${needle}가 필요합니다.`)
   }
   const previewContent = asObject(asObject(previewOperation.requestBody, 'POST preview requestBody').content, 'preview requestBody.content')
@@ -1131,6 +1172,12 @@ test('ERP·원장 미리보기 스키마는 blocker/warning·미매핑 null을 �
   const sheetParameter = effectiveParameters('/api/erp/xlsx/preview', 'POST').get('query:sheet')
   assert.ok(sheetParameter)
   assert.equal(sheetParameter.required, false)
+  const sheetDescription = asString(asObject(sheetParameter, 'POST preview sheet parameter').description, 'POST preview sheet parameter.description')
+  for (const needle of ['404', 'LEDGER_SHEET_NOT_FOUND', '수정후', '정답', '교정후', 'corrected', 'answerkey']) {
+    assert.ok(sheetDescription.includes(needle), `sheet 쿼리 설명에 ${needle}가 필요합니다.`)
+  }
+  const notFoundResponse = asObject(responsesComponents.NotFound, 'components.responses.NotFound')
+  assert.match(asString(notFoundResponse.description, 'components.responses.NotFound.description'), /제외된 시트/)
   const candidateParameters = effectiveParameters('/api/erp/candidates', 'GET')
   for (const name of ['businessNo', 'paidOn', 'approvalNo']) {
     const parameter = candidateParameters.get(`query:${name}`)
