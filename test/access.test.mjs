@@ -47,6 +47,29 @@ test('비로그인·위조한 관리자 권한·다른 출처·로그아웃을 �
   assert.equal((await employee('/receipts')).status,401)
 })
 
+test('로그인한 직원이 같은 등록 키로 동시에 보내거나 재시작 뒤 재전송해도 자신의 한 건만 나온다',async t=>{
+  const {login,restart}=await setup(t)
+  const key=randomUUID()
+  async function create(call,data){
+    const init=post(data)
+    init.headers['Idempotency-Key']=key
+    return call('/receipts',init)
+  }
+  const one=await login('1001'),two=await login('A-2002')
+  const responses=await Promise.all([create(one,sample),create(one,sample)])
+  assert.deepEqual(responses.map(r=>r.status).sort(),[200,201])
+  const ids=await Promise.all(responses.map(async r=>(await r.json()).receipt.id))
+  assert.equal(ids[0],ids[1])
+  assert.equal((await create(two,sample)).status,403)
+  const other=await create(two,{...sample,employeeNo:'A-2002'})
+  assert.equal(other.status,201)
+  assert.notEqual((await other.json()).receipt.id,ids[0])
+  await restart()
+  const again=await login('1001')
+  assert.equal((await create(again,sample)).status,200)
+  assert.equal((await (await again('/receipts')).json()).items.length,1)
+})
+
 test('사원별 목록·상세·첨부·수정·삭제·엑셀·요약 제한과 관리자 전용 검토',async t=>{
   const {login}=await setup(t)
   const one=await login('1001'),two=await login('A-2002'),admin=await login()
