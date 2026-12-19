@@ -100,10 +100,12 @@ async function setPurpose(p){
 
 async function exercise(width,mode='retake'){
   const began=performance.now()
-  const ctx=await browser.newContext({serviceWorkers:'block',isMobile:true,hasTouch:true,locale:'ko-KR',
+  const mobile=width<760
+  const ctx=await browser.newContext({serviceWorkers:'block',isMobile:mobile,hasTouch:mobile,locale:'ko-KR',
     timezoneId:'Asia/Seoul',viewport:{width,height:width===360?780:844}})
   const p=await ctx.newPage()
   const errors=[],ocr=[],writes=[]
+  const hold=Promise.withResolvers()
   p.setDefaultTimeout(6000)
   p.on('pageerror',e=>errors.push(e.message))
   await ctx.route('**/*',async route=>{
@@ -124,6 +126,10 @@ async function exercise(width,mode='retake'){
       if(path==='/api/vision'&&req.method()==='POST'){
         ocr.push(req.postDataBuffer())
         const initial=mode!=='retake'&&ocr.length===1
+        if(mode==='new-stop'&&!initial){
+          await hold.promise
+          return route.abort('aborted')
+        }
         const receipt=initial?{...receiptA,warning:'합성 첫 사진 판독 확인'}:
           mode==='retake'?receiptB:{...receiptB,approvalNo:null}
         const end=!initial&&width===360?{type:'error',message:'모의 판독 중단'}:{type:'done',count:1}
@@ -145,8 +151,9 @@ async function exercise(width,mode='retake'){
   })
   await p.goto(origin)
   const a=await sample(p,140),b=await sample(p,180)
+  if(!mobile)await click(p,'영수증 등록')
   if(mode==='retake')await retake(p,width,a,b,writes,ocr)
-  else await newReceipt(p,width,a,b,writes,ocr,mode)
+  else await newReceipt(p,width,a,b,writes,ocr,mode,hold)
   assert.deepEqual(errors,[])
   await ctx.close()
   console.log('PASS',width+'px',mode,ocr.length+'회 모의 OCR · '+writes.length+'회 모의 등록',
@@ -260,7 +267,7 @@ async function retake(p,width,a,b,writes,ocr){
   assert.equal(writes[2].metadata.purposeSubAccount,'SYN-SUB')
 }
 
-async function newReceipt(p,width,a,b,writes,ocr,mode){
+async function newReceipt(p,width,a,b,writes,ocr,mode,hold){
   await choose(p,'앨범에서 선택',false,a)
   await image(p,caption,140)
   await click(p,'이 사진 사용')
@@ -284,14 +291,22 @@ async function newReceipt(p,width,a,b,writes,ocr,mode){
   await click(p,'이전')
   await choose(p,'다른 사진 선택',false,b)
   await image(p,caption,180)
-  const scan=mode==='new-scan'
-  await decide(p,scan?'이 사진 사용':'직접 입력','새로운 영수증 등록')
+  const scan=mode!=='new-manual',stop=mode==='new-stop'
+  const pending=stop&&p.waitForRequest(req=>new URL(req.url()).pathname==='/api/vision')
+  try{
+    await decide(p,scan?'이 사진 사용':'직접 입력','새로운 영수증 등록')
+    if(pending){
+      await pending
+      await click(p,'인식 중단 후 직접 입력')
+    }
+  }finally{hold.resolve()}
   await image(p,original,180)
-  const success=scan&&width===390
+  const success=scan&&!stop&&width!==360
   await see(p,success?'로컬 OCR 판독':'직접 입력')
   const alerts=p.locator('.entry').getByRole('alert')
-  if(scan&&!success)await alerts.filter({hasText:'사진은 유지했습니다'}).waitFor()
-  assert.equal(await alerts.count(),scan&&!success?1:0)
+  const failed=scan&&!stop&&!success
+  if(failed)await alerts.filter({hasText:'사진은 유지했습니다'}).waitFor()
+  assert.equal(await alerts.count(),failed?1:0)
   assert.equal(ocr.length,scan?2:1)
   if(scan)assert.ok(b.buffer.equals(ocr[1]))
   for(const [name,k] of Object.entries(fields)){
@@ -320,5 +335,6 @@ try{
   for(const width of [360,390])await exercise(width)
   await exercise(390,'new-manual')
   for(const width of [360,390])await exercise(width,'new-scan')
-  console.log('Edge 모바일 모의 · 실제 API 요청 0건 · 실기기 및 카메라 권한 미검증')
+  await exercise(1280,'new-stop')
+  console.log('Edge PC·모바일 모의 · 실제 API 요청 0건 · 실기기 및 카메라 권한 미검증')
 }finally{await browser.close()}
