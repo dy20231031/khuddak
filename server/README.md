@@ -136,6 +136,22 @@ JSON 요청은 이미지 없이 메타데이터만 등록합니다.
 | 승인번호 숫자 `1001` | `422 INVALID_APPROVAL_NO` |
 | 같은 ERP `voucherId` 재입력 | `409`, 요청 전체 롤백 |
 
+## ERP 전표 원장 XLSX 미리보기
+
+ERP에서 내려받은 47열 전표 원장을 읽어 **저장하지 않고** 구조와 판정 재료를 먼저 확인하는 API입니다.
+
+- `POST /api/erp/xlsx/preview` — `multipart/form-data`의 `file` 또는 XLSX MIME 원문 본문
+- 선택 쿼리 `?sheet=시트명`, 최대 15MiB, 암호화·ZIP64 파일은 거부
+- 시트 앞쪽 50행 안에서 `회계일`부터 `전자증빙`까지 47개 헤더를 찾고, 누락 열이 있으면 `missing` 목록을 반환
+- 전표번호(B)별로 묶어 비용행(Q 차변), 부가세대급금 행(Q 차변·P 과세 공급가액·AA 결제일), 미지급금 행(R 대변 합계)을 구분합니다. 서로 인접하지 않아도 됩니다.
+- 각 원본 행 번호, 계정과목, 차·대변, 사업자번호 원문·정규화 값, 결제일, 해석 오류를 `rows`·`issues`에 남깁니다.
+- 응답의 `persisted: false`는 DB에 전표 후보를 쓰지 않았다는 뜻입니다.
+
+### 이 미리보기가 아직 확정하지 않은 것
+
+47개 문서화된 열에는 승인번호가 없습니다. 따라서 `candidate.approvalNo`는 항상 `null`이고 `blockers`에 `APPROVAL_NO_NOT_MAPPED`가 남습니다. 면세액도 원장에 별도 열이 없어 `candidate.exempt`는 `null`이며, 계산 가능한 잔액은 `derived.exemptResidual`로만 참고 제공합니다. 잔액이 음수면 0으로 보정하지 않고 `TAX_SPLIT_EXCEEDS_TOTAL` 경고를 냅니다.
+
+같은 전표에 부가세대급금 행이 여러 개면 합산하되 `MULTIPLE_VAT_ROWS_AGGREGATED`로 표시합니다. 이 미리보기 결과는 아직 개발2 `review.ts`의 입력이나 `/api/erp/import`에 자동 연결하지 않았으며, 실제 ERP 원본 파일로도 검증하지 않았습니다. 승인번호·면세액의 실제 원천과 거래별 연결 규칙을 개발2와 확정한 뒤 별도 가져오기 단계를 추가해야 합니다.
 ## 검증과 남은 작업
 
 현재 자동 검사는 단위 규칙과 실제 HTTP 왕복, 이미지 바이트, SQLite 저장, ERP 원자적 입력, XLSX openpyxl 재열기를 포함합니다.
