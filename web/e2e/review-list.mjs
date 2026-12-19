@@ -32,7 +32,7 @@ try{
   const click=name=>button(name).click()
   const field=name=>p.getByLabel(name,{exact:true})
   const sort=order=>field('대조 정렬').selectOption({label:order})
-  const list=()=>p.locator('.queue-item').allInnerTexts().then(items=>items.map(text=>
+  const list=()=>p.locator('.queue-items .kd-row').allInnerTexts().then(items=>items.map(text=>
     ['가상편의점','모래문구','한빛카페'].find(name=>text.includes(name))))
   const selected=()=>p.locator('.review-grid .detail h2').innerText()
   const count=async n=>assert.equal(await p.locator('.review-summary strong').innerText(),'검색 결과 '+n+'건 / 전체 3건')
@@ -115,7 +115,7 @@ try{
   await p.setViewportSize({width:1440,height:400})
   const queue=p.locator('.queue-items')
   await field('거래 목록 검색').fill('demo')
-  await p.locator('.queue-item').last().click()
+  await p.locator('.queue-items .kd-row').last().click()
   const scroll=await queue.evaluate(el=>{el.scrollTop=el.scrollHeight;return el.scrollTop})
   assert.ok(scroll>0,'목록이 스크롤 가능한 크기여야 합니다.')
   await click('월별 집계')

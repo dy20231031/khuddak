@@ -3,6 +3,7 @@ import {api,monthNow,reason,stateName,won,type Aggregate,type Receipt,type Summa
 import {initialExtra,queryOf,exportChoices,SearchFilters,Totals,Groups,ReceiptReview,type PersonMode,type Extra} from './FinanceViews'
 import {Alert,Exports,Flag,Icon,Month} from './common'
 import './monthly.css'
+import {isSettlementEligibleReceipt} from '../../../server/src/settlement-scope.ts'
 
 type Scope={department:string;employeeNo:string;reveal:boolean;extra:Extra}
 type Data={summary:Summary;items:Receipt[]}
@@ -58,7 +59,8 @@ export function Monthly({month,setMonth,initialStatus=''}:{month:string;setMonth
   for(const p of [...catalog?.people??[],...current?.data?.summary.participations??[]]){
     employees.set(p.employeeNo,{employeeNo:p.employeeNo,name:p.employeeName,department:p.department})
   }
-  const people=Array.from(employees.values()).filter(p=>extra.mode!=='employeeNo'||!department||p.department===department)
+  // Keep the selected person visible when switching from participant to payer across departments.
+  const people=Array.from(employees.values()).filter(p=>p.employeeNo===employeeNo||extra.mode!=='employeeNo'||!department||p.department===department)
   const departments=Array.from(new Set([...(catalog?.teams??[]).map(d=>d.department),...directory.map(d=>d.department)]))
   const choices=new Map(projects.map(p=>[p.id,p]))
   for(const p of current?.data?.summary.byProject??[])if(p.projectId&&!choices.has(p.projectId)){
@@ -91,7 +93,7 @@ export function Monthly({month,setMonth,initialStatus=''}:{month:string;setMonth
       api<{items:Receipt[]}>('/receipts?'+query,{signal})
     ]).then(([summary,{items}])=>{
       if(controller.signal.aborted)return
-      if(!consistent(summary,items.filter(r=>r.duplicateState!=='suspect')))throw new Error('조회 중에 등록 내역이 바뀌었습니다. 새로고침해 주세요.')
+      if(!consistent(summary,items.filter(isSettlementEligibleReceipt))||summary.statusCounts&&items.length!==summary.statusCounts.all)throw new Error('조회 중에 등록 내역이 바뀌었습니다. 새로고침해 주세요.')
       if(!scope.department&&!scope.employeeNo&&!extra.status&&!extra.projectId){
         setOptions({month,people:summary.byEmployee,teams:summary.byDepartment})
       }

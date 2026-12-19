@@ -354,7 +354,7 @@ export function reconcile(scans:Scan[], ledger:Line[], coverage=true) {
     const unverifiedName=!!(s && row && s.fingerprint && !s.checkedAgainstOriginal &&
       (s.original?s.original.merchantName===s.merchantName:!s.corrected) &&
       (sameBusiness||!biz(s.businessNo)||!biz(row.businessNo)) &&
-      s.paidOn && s.paidOn===row.paidOn && fields.some(f=>f.key==='merchantName' && f.equal===false))
+      (!s.paidOn || !row.paidOn || s.paidOn===row.paidOn) && fields.some(f=>f.key==='merchantName' && f.equal===false))
     const changes=fields.filter(f=>f.equal===false && !(unverifiedName && f.key==='merchantName'))
     const reasons:string[]=[]
     const missing=fields.filter(f=>f.equal===null)

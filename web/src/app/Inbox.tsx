@@ -25,6 +25,7 @@ export function Inbox({month,setMonth,target,onChange,initialFilter='all'}:{
   const [records,setRecords]=useState<Receipt[]>([])
   const [lookups,list]=useState<{accounts:Account[];projects:Project[]}>({accounts:[],projects:[]})
   const [message,inform]=useState(''),[error,alert]=useState('')
+  const [readError,readFailed]=useState('')
   const [loading,load]=useState(true),[busy,lock]=useState(false)
   const [filter,setFilter]=useState<InboxFilter>(initialFilter)
   const [criteria,change]=useState(fresh)
@@ -67,6 +68,8 @@ export function Inbox({month,setMonth,target,onChange,initialFilter='all'}:{
   },[])
   useEffect(()=>{
     let active=true
+    readFailed('')
+    if(from&&to&&from>to){load(false);return}
     const read=async()=>{
       if(document.hidden)return
       const key=++generation.current
@@ -76,8 +79,8 @@ export function Inbox({month,setMonth,target,onChange,initialFilter='all'}:{
         if(from)period.set('from',from)
         if(to)period.set('to',to)
         const result=await api<{items:Receipt[]}>('/receipts?'+period.toString())
-        if(active&&key===generation.current)setRecords(result.items)
-      }catch(e){if(active)alert(reason(e))}
+        if(active&&key===generation.current){setRecords(result.items);readFailed('')}
+      }catch(e){if(active&&key===generation.current)readFailed(reason(e))}
       finally{if(active)load(false)}
     }
     void read()
@@ -158,13 +161,13 @@ export function Inbox({month,setMonth,target,onChange,initialFilter='all'}:{
     </div>
     {from&&to&&from>to&&<Alert>시작일은 종료일보다 늦을 수 없습니다.</Alert>}
     </>}
-    <Alert>{error}</Alert><Alert ok>{message}</Alert>
+    <Alert>{readError}</Alert><Alert>{error}</Alert><Alert ok>{message}</Alert>
     {!row?<div className="panel empty"><Icon name="empty"/>{loading?'제출 내역을 조회하고 있습니다.':'조건에 맞는 제출 내역이 없습니다.'}</div>:<div className="review-grid">
       {!target&&<section className="panel queue block"><h3>제출 내역 {visible.length}건</h3>
         <div className="buro queue-items">
           {visible.map(r=><OpenRow key={r.id} disabled={busy} selected={row.id===r.id}
             title={r.merchantName} subtitle={r.employeeName+' · '+(r.paidOn?.replaceAll('-','.')??'—')+' · '+r.department}
-            value={won(r.total)} status={r.duplicateState==='suspect'?'중복 의심':checkSettlement(r).blocked?'검산·보완 필요':stateName(r)} icon="receipt_long"
+            value={won(r.total)} status={r.duplicateResolution==='duplicate'?'중복 확정':r.duplicateState==='suspect'?'중복 의심':checkSettlement(r).blocked?'검산·보완 필요':stateName(r)} icon="receipt_long"
             tone={checkSettlement(r).blocked?0:r.workflow?.state==='approved'?2:r.workflow?.state==='returned'?0:1}
             action={()=>{pick(r.id);inform('');alert('')}}/>)}
         </div>

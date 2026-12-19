@@ -153,3 +153,13 @@ test('같은 사업자번호의 OCR 상호 차이는 보류하고 독립적인 �
  assert.deepEqual(b.recommendations.map(f=>[f.key,f.delta]),[['taxableSupply',100]])
  assert.equal(reconcile([{...receipt,corrected:true}],[cost,tax])[0].status,'불일치')
 })
+
+test('결제일 누락과 OCR 상호 차이가 함께 있으면 업체가 같아도 상호를 변경하지 않는다',()=>{
+ const proof={...scan,merchantName:'영수증 지점',paidOn:null,fingerprint:'no-date',
+   snippets:{total:'printed',vat:'printed',taxableSupply:'printed'}}
+ const [result]=reconcile([proof],[cost,tax])
+ assert.equal(result.status,'확인 필요')
+ assert.ok(result.fields.some(f=>f.key==='merchantName'&&f.equal===false))
+ assert.deepEqual(result.recommendations,[])
+ assert.ok(result.reasons.some(s=>s.includes('판독 상호')))
+})

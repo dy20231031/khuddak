@@ -33,7 +33,7 @@ export function Participation({month,refresh}:{month:string;refresh:number}){
       !entries.length?<p className="empty">이달에 동반자로 참여한 내역이 없습니다.</p>:
       entries.map(entry=><article className="finance-line" key={entry.id}>
         <div><strong>{entry.merchantName}</strong><small>{entry.paidOn} · {entry.projectName}</small></div>
-        <div><strong>{won(entry.total)}</strong><Flag value={stateNames[entry.workflow.state]}/></div>
+        <div><strong>{won(entry.total)}</strong><Flag value={entry.settlementLabel.startsWith('중복')||entry.settlementLabel==='정산 제외'?entry.settlementLabel:stateNames[entry.workflow.state]}/></div>
       </article>)}
   </section>
 }

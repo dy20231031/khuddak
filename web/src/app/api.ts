@@ -13,8 +13,9 @@ export type Settings={reviewModel?:import('./Connections').Engine;profile?:strin
 export const stateNames={submitted:'제출 완료',returned:'보완 요청',approved:'승인 완료'} as const
 export const stateName=(r:Receipt)=>stateNames[r.workflow?.state??'submitted']
 export type Aggregate={count:number;totalAmount:number;expenseAmount:number;missingTotalCount:number;missingExpenseCount:number}
-export type Summary={total:Aggregate & {receiptCount:number}; byEmployee:(Employee&Aggregate&{employeeName:string})[];byDepartment:(Aggregate&{department:string})[]
-  statusCounts?:Record<string,number>;settlement?:Aggregate&{receiptCount:number};byStatus?:Record<string,Aggregate>
+type AmountTotals=Omit<Aggregate,'count'>&{receiptCount:number}
+export type Summary={total:AmountTotals; byEmployee:(Omit<Employee,'name'>&Aggregate&{employeeName:string})[];byDepartment:(Aggregate&{department:string})[]
+  statusCounts?:Record<string,number>;settlement?:AmountTotals;byStatus?:Record<string,Aggregate>
   byProject?:(Aggregate&{projectId:string|null;projectName:string})[]
   participations?:(Aggregate&{employeeName:string;employeeNo:string;department:string})[]
 }
