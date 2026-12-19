@@ -13,14 +13,24 @@ import tempfile
 from zipfile import ZIP_STORED, ZipFile, ZipInfo
 
 ROOT = Path(__file__).resolve().parent.parent
+# Only the reviewed artwork and licensed web fonts are permitted as binary sources.
+UI_ASSETS = {
+    'web/src/app/enscape.png': '825a9655774df6185f32f05c284afa280d3e18aa31da14988adffa37938d5754',
+    'web/src/fonts/PretendardVariable.woff2': '9599f12fd42fc0bce1cd50b47a0c022e108d7aa64dd0d1bb0ed44f3282d900b4',
+    'web/src/fonts/inter/files/inter-latin-wght-normal.woff2': '7607354f1c7c3affaa83d5efbc70b35528d5f4a9d2976f5537c21a5ffc9caa90',
+    'web/src/fonts/material/material-symbols-outlined.woff2': '87a0007e317cf4387eefaeacbeb355cf65ac6dcac256e343809ec3095ce8b150',
+}
 REQUIRED = set("""
+web/src/fonts/LICENSE.txt web/src/fonts/inter/LICENSE web/src/fonts/material/LICENSE
 README.md deploy/package-source.py docs/source-package.md deploy/runtime.ts deploy/check.ts
 deploy/local.py integration/start.ts integration/app.ts integration/package.json
 server/package.json server/src/app.ts web/index.html web/package.json web/pnpm-lock.yaml
 web/tsconfig.json web/src/app/main.tsx web/src/app-cases.json vision/requirements.txt
 vision/worker.py demo/generate.mjs demo/samples.py
 """.split())
+REQUIRED.update(UI_ASSETS)
 FIXED = REQUIRED | set("""
+web/e2e/stitch-local.mjs
 .dockerignore Dockerfile deploy/package.json deploy/compose.yaml demo/README.md
 docs/cross-session-qa.md docs/decisions.md docs/deployment.md docs/receipt-workflow.md
 docs/rehearsal.md docs/session1-field-notices.md docs/session1-materials.md docs/field-standard.md
@@ -48,6 +58,7 @@ ASSIGNMENT = re.compile(NAME + r"""['"]?\s*[:=]\s*['"`]\s*(?!\$\{)([^\s,'"`}]+)"
 SETTING = re.compile(r'^[ \t]*(?:export\s+|\$env:)?' + NAME + r'\s*=\s*\S', re.M | re.I)
 # Existing synthetic transport tests inject these harmless, explicitly scoped fixtures.
 TEST_VALUES = {
+    'test/admin-connections.test.mjs': {'https://onsite.invalid/v1'},
     'test/access.test.mjs': {'https://mock.invalid/v1'},
     'test/deployment.test.mjs': {'mock', 'https://mock.invalid'},
     'test/preview.test.mjs': {'do-not-pass', 'secret'},
@@ -87,6 +98,10 @@ def git(*args, data=b''):
 
 
 def validate(name, contents):
+    if name in UI_ASSETS:
+        if sha256(contents).hexdigest() != UI_ASSETS[name]:
+            raise PackageError('승인된 시작 이미지 또는 글꼴과 다릅니다. ' + name)
+        return
     text = contents.decode('utf-8')
     if name == 'demo/samples.py':
         text = text.replace('"C:' + '/Windows"', '""')  # Static fallback for the system font directory.
@@ -121,7 +136,8 @@ def committed_files():
         if mode not in (b'100644', b'100755') or kind != b'blob':
             raise PackageError('일반 파일만 보관할 수 있습니다.')
         total += int(size)
-        if int(size) > 2 << 20 or total > 16 << 20 or len(entries) >= 1000:
+        limit = (4 if name in UI_ASSETS else 2) << 20
+        if int(size) > limit or total > 16 << 20 or len(entries) >= 1000:
             raise PackageError('소스 크기 또는 개수 제한을 초과했습니다.')
         entries[name] = (oid, int(size))
     if not REQUIRED.issubset(entries) or len(set(n.lower() for n in entries)) != len(entries):

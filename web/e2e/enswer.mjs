@@ -70,7 +70,7 @@ async function login(p,id){
   if(id)await p.getByLabel('사번',{exact:true}).fill(id)
   await p.locator('input[type=password]').fill(id?codes.employees[id]:codes.admin)
   await click(p,'로그인')
-  await btn(p,'로그아웃').waitFor()
+  await btn(p,id?'업무 메뉴':'로그아웃').waitFor()
 }
 async function open(p,role){
   assert.equal(await p.locator('.appbar [aria-controls="enswer-window"]').count(),0)
@@ -170,6 +170,7 @@ try{
   assert.equal(follow.intent,first.intent)
   assert.equal(calls.at(-1).conversation,key)
   assert.match(await chat(a).innerText(),/4,507원/)
+  await chat(a).locator('.enswer-table-section summary').last().click()
   await chat(a).getByRole('table').last().waitFor()
   await a.setViewportSize({width:360,height:740})
   await layout(a)
@@ -190,6 +191,7 @@ try{
   await click(chat(a),'닫기')
   failed=false
   assert.equal(await a.getByLabel('거래처',{exact:true}).inputValue(),'작성 중인 합성 입력')
+  if(await btn(a,'업무 메뉴').isVisible())await click(a,'업무 메뉴')
   await click(a,'로그아웃')
   await login(a,'A-2002')
   await open(a,'employee')
@@ -206,6 +208,7 @@ try{
   assert.match((await ask(admin,scenarios.admin[0])).answer,/99,999원/)
   const project=await ask(admin,scenarios.admin[1])
   assert.ok(project.cards?.length&&project.tables?.length)
+  await chat(admin).locator('.enswer-table-section summary').last().click()
   await chat(admin).getByRole('table').last().waitFor()
   await snapshot(admin,'project')
   const q='현재 ERP 대조에서 불일치는 몇 건인가요?'

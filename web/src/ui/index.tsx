@@ -69,7 +69,7 @@ export function EmployeeHome({ pending, month, onCapture, onAlbum, onManual, onS
     </div>}
   </>
   return <div className="kd-mobile">
-    <div className="kd-brand"><Icon name="receipt" />후딱 {sample && <small>합성 데이터</small>}</div>
+    {sample && <small>합성 데이터</small>}
     <h1>내 영수증</h1>
     {priority === 'capture' && capture}
     {(pending.length>0||!onManual)&&<section className="kd-panel">

@@ -29,7 +29,7 @@ export function enswerData(user:Identity,store:SqliteStore,lookup:LookupCatalog,
       const employeeNo=filters.employeeNo?normalizeEmployeeNo(filters.employeeNo):null
       if(own&&employeeNo&&own!==employeeNo)return []
       const rows=store.listReceipts({month:filters.month??null,employeeNo:own??employeeNo,department:filters.department??null})
-      return rows.filter(r=>!own||r.employeeNormalized===own).map(r=>({
+      return rows.filter(r=>(!own||r.employeeNormalized===own)&&r.duplicateState!=='suspect'&&r.settlementEligible!==false).map(r=>({
         id:r.id,employeeNo:r.employeeNo,employeeName:r.employeeName,department:r.department,
         paidOn:r.paidOn,projectId:r.projectId,purposeAccount:r.purposeAccount,
         total:r.total,taxableSupply:r.taxableSupply,exempt:r.exempt,vat:r.vat,expenseAmount:r.expenseAmount,

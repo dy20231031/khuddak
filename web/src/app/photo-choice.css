@@ -1,0 +1,9 @@
+.photo-choice{width:min(420px,calc(100% - 32px));padding:22px;border:1px solid var(--border);border-radius:18px;background:white;color:var(--dark)}
+.photo-choice::backdrop{background:#0b1f4d79}
+.photo-choice p{margin-top:6px;color:var(--muted)}
+.photo-choice button{margin-top:14px;min-height:44px;width:100%}
+.photo-choice .btn{text-align:left;justify-content:flex-start;padding:12px;gap:12px}
+.photo-choice small{display:block;margin-top:3px}
+.photo-review{display:grid;gap:8px;font-variant-numeric:tabular-nums}
+.photo-review>div{display:grid;grid-template-columns:1fr 1fr;gap:0 10px;border-top:1px solid #efd1a3;padding-top:7px}
+.photo-review b{grid-column:1/-1}

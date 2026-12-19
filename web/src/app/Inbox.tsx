@@ -1,8 +1,10 @@
+import {OpenRow} from './BuroList'
 import {useEffect,useRef,useState} from 'react'
 import {api,post,reason,stateNames,stateName,won,type Account,type Project,type Receipt,type Workflow} from './api'
 import {Alert,Flag,Icon,Month} from './common'
 import {WorkflowLog} from './WorkflowLog'
 import {OriginalViewer} from './OriginalViewer'
+import {checkSettlement,reviewNotice} from '../../../integration/settlement.ts'
 
 export function Inbox({month,setMonth}:{month:string;setMonth:(value:string)=>void}){
   const [records,setRecords]=useState<Receipt[]>([])
@@ -20,6 +22,10 @@ export function Inbox({month,setMonth}:{month:string;setMonth:(value:string)=>vo
     [r.employeeNo,r.employeeName,r.department,r.merchantName,r.approvalNo].join(' ').toLowerCase().includes(query.trim().toLowerCase()))
   const row=visible.find(r=>r.id===chosen)??visible[0]
   const state=row?.workflow?.state
+  const check=row&&checkSettlement(row)
+  const [verified,verify]=useState('')
+  const revision=row?.id+'@'+row?.workflow?.version
+  const canApprove=!!check&&!check.blocked&&row.duplicateState!=='suspect'&&(!check.needsReview||verified===revision)
   const account=lookups.accounts.find(a=>a.account===row?.purposeAccount)
   useEffect(()=>{
     Promise.all([api<{items:Account[]}>('/lookups/accounts'),api<{items:Project[]}>('/lookups/projects')])
@@ -41,17 +47,31 @@ export function Inbox({month,setMonth}:{month:string;setMonth:(value:string)=>vo
     window.addEventListener('focus',read)
     return ()=>{active=false;clearInterval(timer);window.removeEventListener('focus',read)}
   },[month,refresh])
-  useEffect(()=>{write('');keep(undefined)},[row?.id])
+  useEffect(()=>{write('');keep(undefined);verify('')},[row?.id])
   function sync(){
     alert('');inform('');reload(n=>n+1)
   }
+  async function resolveCopy(resolution:'distinct'|'duplicate'){
+    if(!row?.workflow||busy||row.duplicateState!=='suspect')return
+    if(!confirm(resolution==='distinct'?'원본과 거래 내역을 대조해 별도 결제로 확인했나요? 승인 단계는 따로 진행됩니다.':'중복 영수증으로 확정하고 정산에서 제외할까요?'))return
+    lock(true);alert('');inform('');generation.current++
+    try{
+      const {receipt}=await api<{receipt:Receipt}>('/receipts/'+row.id+'/duplicate-resolution',post({resolution,version:row.workflow.version}))
+      generation.current++
+      setRecords(value=>value.map(r=>r.id===receipt.id?receipt:r))
+      inform(resolution==='distinct'?'별도 거래로 확인했습니다. 승인 여부를 검토하세요.':'중복 확정으로 정산에서 제외했습니다.')
+      verify('');keep(undefined)
+    }catch(e){alert(reason(e));reload(x=>x+1)}
+    finally{lock(false)}
+  }
   async function act(action:'approve'|'return'){
     if(!row?.workflow||busy)return
+    if(action==='approve'&&!canApprove)return
     if(action==='return'&&!note.trim()){alert('보완할 내용을 작성해 주세요.');return}
     lock(true);alert('');inform('');generation.current++
     try{
       const {receipt}=await api<{receipt:Receipt}>('/receipts/'+row.id+'/decision',post({
-        action,version:version??row.workflow.version,...(action==='return'?{reason:note.trim()}:{})
+        action,version:version??row.workflow.version,...(action==='return'?{reason:note.trim()}:check?.needsReview?{amountsReviewed:true}:{})
       }))
       generation.current++
       setRecords(value=>value.map(r=>r.id===receipt.id?receipt:r))
@@ -78,16 +98,26 @@ export function Inbox({month,setMonth}:{month:string;setMonth:(value:string)=>vo
     <Alert>{error}</Alert><Alert ok>{message}</Alert>
     {!row?<div className="panel empty"><Icon name="empty"/>{loading?'제출 내역을 조회하고 있습니다.':'조건에 맞는 제출 내역이 없습니다.'}</div>:<div className="review-grid">
       <section className="panel queue block"><h3>제출 내역 {visible.length}건</h3>
-        <div className="queue-items">
-          {visible.map(r=><button className="queue-item" key={r.id} disabled={busy} aria-pressed={row.id===r.id} onClick={()=>{pick(r.id);inform('');alert('')}}>
-            <span><b>{r.merchantName}</b><Flag value={stateName(r)}/></span>
-            <span>{r.employeeName}<strong>{won(r.total)}</strong></span>
-            <small>{r.paidOn} · {r.department}</small>
-          </button>)}
+        <div className="buro queue-items">
+          {visible.map(r=><OpenRow key={r.id} disabled={busy} selected={row.id===r.id}
+            title={r.merchantName} subtitle={r.employeeName+' · '+(r.paidOn?.replaceAll('-','.')??'—')+' · '+r.department}
+            value={won(r.total)} status={r.duplicateState==='suspect'?'중복 의심':checkSettlement(r).blocked?'검산·보완 필요':stateName(r)} icon="receipt_long"
+            tone={checkSettlement(r).blocked?0:r.workflow?.state==='approved'?2:r.workflow?.state==='returned'?0:1}
+            action={()=>{pick(r.id);inform('');alert('')}}/>)}
         </div>
       </section>
       <section className="panel block">
         <div className="section-title"><h2>{row.merchantName}</h2><Flag value={stateName(row)}/></div>
+        {row.duplicateState==='suspect'&&<div role="alert" className="review-partial">
+          {row.duplicateResolution==='duplicate'?<b>중복 확정 · 정산 제외</b>:<>
+            <b>중복 의심 · 정산 제외</b><p>승인번호, 결제일, 금액과 원본을 대조하세요. 근거가 부족하면 사원에게 보완을 요청하세요.</p>
+            {records.filter(r=>r.id!==row.id&&(r.id===row.duplicateOf||r.businessNo===row.businessNo&&(
+              row.approvalNo&&r.approvalNo===row.approvalNo||r.paidOn===row.paidOn&&row.total===r.total))).map(r=>
+              <p key={r.id}>비교 거래 · {r.employeeName} · {r.paidOn} · {r.approvalNo??'승인번호 미확인'} · {won(r.total)}</p>)}
+            <div className="actions"><button className="btn" disabled={busy} onClick={()=>resolveCopy('distinct')}>별도 거래 확인</button>
+              <button className="btn" disabled={busy} onClick={()=>resolveCopy('duplicate')}>중복 확정</button></div></>}
+        </div>}
+        {row.duplicateResolution==='distinct'&&<p className="hint">관리자가 별도 거래로 확인했습니다.</p>}
         <div className="sources"><div><small>제출자</small><strong>{row.employeeName} · {row.employeeNo}</strong>{row.department}</div>
           <div><small>결제일 · 승인번호</small><strong>{row.paidOn} · {row.approvalNo??'미확인'}</strong>사업자 {row.businessNo}</div></div>
         <dl className="receipt-data">
@@ -96,10 +126,18 @@ export function Inbox({month,setMonth}:{month:string;setMonth:(value:string)=>vo
             ['면세 금액',won(row.exempt)],['부가세',won(row.vat)],['동반 인원',row.totalCompanions+'명'],
             ['계정과목',account?.name??row.purposeAccount],['계정세목',account?.subAccounts.find(s=>s.subAccount===row.purposeSubAccount)?.name??row.purposeSubAccount],
             ['프로젝트',lookups.projects.find(p=>p.id===row.projectId)?.name??row.projectId]
-          ].map(([title,value])=><div key={title}><dt>{title}</dt><dd>{value??'미선택'}</dd></div>)}
+          ].map(([title,value],i)=><div key={title} className={check?.conflict&&i<5||value==null||value==='미확인'&&[0,4].includes(i)?'amount-error':undefined}><dt>{title}</dt><dd>{value??'미선택'}</dd></div>)}
         </dl>
+        {check?.blocked&&<div role="alert" className="settlement-error"><b>승인 불가 · 사원에게 보완을 요청하세요.</b>
+          {check.issues.map(x=><p key={x}>{x}</p>)}
+          {state!=='returned'&&<button className="link" onClick={()=>{write(check.issues.join(' / ')+' · 원본과 사용 정보를 확인해 주세요.');keep(row.workflow?.version)}}>보완 사유에 넣기</button>}
+        </div>}
         {row.image&&<details key={row.id}><summary>첨부 사진 보기</summary><OriginalViewer src={row.image.url} title={row.merchantName+' · '+row.paidOn}/><img className="inbox-photo" alt="사원 제출 사진" loading="lazy" src={row.image.url}/></details>}
         {state==='returned'?<><Alert>보완 요청 · {row.workflow?.reason}</Alert><small>사원이 다시 제출하면 승인할 수 있습니다.</small></>:<>
+          {state==='submitted'&&check?.needsReview&&<div className="review-partial">
+            <p>{reviewNotice}</p>
+            <label className="check"><input type="checkbox" checked={verified===revision} onChange={e=>verify(e.target.checked?revision:'')}/>구성 미표시 원본의 총액과 부가세를 직접 확인했습니다.</label>
+          </div>}
           <label>보완 사유<textarea value={note} maxLength={300} placeholder="사원이 수정할 내용만 적어 주세요." onChange={e=>{
             if(!note)keep(row.workflow?.version)
             if(!e.target.value)keep(undefined)
@@ -109,7 +147,7 @@ export function Inbox({month,setMonth}:{month:string;setMonth:(value:string)=>vo
           <div className="actions between">
             <button className="btn" disabled={busy||!note.trim()||!!version&&version!==row.workflow?.version} onClick={()=>act('return')}>보완 요청 보내기</button>
             {version&&version!==row.workflow?.version&&<button className="btn" onClick={()=>keep(row.workflow?.version)}>변경 내역 확인</button>}
-            {state==='submitted'&&<button className="btn primary" disabled={busy||!!note.trim()} onClick={()=>act('approve')}><Icon name="check"/>영수증 승인</button>}
+            {state==='submitted'&&<button className="btn primary" disabled={!canApprove||busy||!!note.trim()} onClick={()=>act('approve')}><Icon name="check"/>영수증 승인</button>}
           </div>
         </>}
         <WorkflowLog receipt={row}/>

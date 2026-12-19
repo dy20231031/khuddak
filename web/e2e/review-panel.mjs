@@ -135,7 +135,7 @@ async function addScan(p,receipt){
   await p.waitForTimeout(30)
 }
 async function selectFinding(p,merchant){
-  await p.locator('.queue-item').filter({hasText:merchant}).first().click()
+  await p.locator('.queue-items .kd-row').filter({hasText:merchant}).first().click()
   await p.waitForFunction(name=>document.querySelector('.review-grid .detail h2')?.textContent===name,merchant,{timeout:8000})
   await reviewButton(p)
   await p.waitForTimeout(30)
@@ -288,7 +288,7 @@ try{
     const ra=byLabel(a.rows)
     eq(a.flagClass,'flag bad','불일치 배지 class')
     eq(pick(ra['결제일'],['receipt','erp','delta','line','badge','className']),
-      {receipt:DATE,erp:DATE,delta:'—',line:'행-002',badge:'일치',className:''},'결제일 행')
+      {receipt:DATE.replaceAll('-','.'),erp:DATE.replaceAll('-','.'),delta:'—',line:'행-002',badge:'일치',className:''},'결제일 행')
     eq(pick(ra['거래처'],['receipt','erp','delta','line','badge','className']),
       {receipt:'합성과세불일치',erp:'합성과세불일치',delta:'—',line:'행-002',badge:'일치',className:''},'거래처 행')
     eq(pick(ra['결제금액'],['receipt','erp','delta','line','badge','className']),
@@ -372,7 +372,7 @@ try{
     await selectFinding(pc,'합성긴전표')
     await assertNoHorizontalOverflow(pc,'1366×900 긴 전표행')
     await hit(pc,panelButton(pc),'1366 검토 버튼')
-    await hit(pc,pc.locator('.queue-item').filter({hasText:'합성긴전표'}).first(),'1366 거래 목록 항목')
+    await hit(pc,pc.locator('.queue-items .kd-row').filter({hasText:'합성긴전표'}).first(),'1366 거래 목록 항목')
     await shot(pc,'pc-05-1366-long-lines')
     await pc.setViewportSize({width:1440,height:1000})
     await pc.waitForTimeout(120)
@@ -403,7 +403,7 @@ try{
     await selectFinding(pc,'합성과세불일치')
     eq((await panelButton(pc).innerText()).trim(),'검토 취소','확인 후 버튼 문구 토글')
     eq(await pc.locator('.review-grid .detail .section-title .flag').allInnerTexts(),['불일치','검토 완료'],'상세 상태 배지')
-    ok((await pc.locator('.queue-item').filter({hasText:'합성과세불일치'}).first().innerText()).includes('검토 완료 · '),'목록 검토 완료 표식')
+    ok((await pc.locator('.queue-items .kd-row').filter({hasText:'합성과세불일치'}).first().innerText()).includes('검토 완료 · '),'목록 검토 완료 표식')
     ok(await pc.locator('.review-grid .detail').getByText(/^마지막 확인 변경 · /).count()===1,'마지막 확인 시각 표시')
     ok(await pc.locator('.notice').count()===0,'확인 저장 중 오류 알림 없음')
     await shot(pc,'pc-06-confirmed')
@@ -417,7 +417,7 @@ try{
     eq(restored.flag,'불일치','새로고침 후 상태')
     eq(restored.button,'검토 취소','새로고침 후 완료 상태 유지')
     eq(await pc.locator('.review-grid .detail .section-title .flag').allInnerTexts(),['불일치','검토 완료'],'새로고침 후 검토 완료 배지')
-    ok((await pc.locator('.queue-item').filter({hasText:'합성과세불일치'}).first().innerText()).includes('검토 완료 · '),'새로고침 후 목록 표식')
+    ok((await pc.locator('.queue-items .kd-row').filter({hasText:'합성과세불일치'}).first().innerText()).includes('검토 완료 · '),'새로고침 후 목록 표식')
     ok(await pc.locator('.review-grid .detail').getByText(/^마지막 확인 변경 · /).count()===1,'새로고침 후 마지막 확인 시각')
     const restoredVoucher=await pc.locator('.review-grid .detail .sources').innerText()
     ok(restoredVoucher.includes(vouchers[0].id),'새로고침 후 ERP 전표 표시 유지')
@@ -429,7 +429,7 @@ try{
     await reviewButton(pc)
     eq(trackingPc.writes.filter(w=>w==='POST /api/reviews').length,2,'확인·취소 저장 요청 두 건')
     eq(await pc.locator('.review-grid .detail .section-title .flag').allInnerTexts(),['불일치'],'취소 후 검토 완료 배지 제거')
-    ok(!(await pc.locator('.queue-item').filter({hasText:'합성과세불일치'}).first().innerText()).includes('검토 완료 · '),'취소 후 목록 표식 제거')
+    ok(!(await pc.locator('.queue-items .kd-row').filter({hasText:'합성과세불일치'}).first().innerText()).includes('검토 완료 · '),'취소 후 목록 표식 제거')
     await shot(pc,'pc-08-cancelled')
 
     // 취소 후 다시 새로고침해 취소 상태가 유지되는지 확인
@@ -440,7 +440,7 @@ try{
     const cancelledAgain=await readPanel(pc)
     eq(cancelledAgain.button,'검토 완료','취소 후 새로고침해도 미검토 상태')
     eq(await pc.locator('.review-grid .detail .section-title .flag').allInnerTexts(),['불일치'],'취소 유지 시 검토 완료 배지 없음')
-    ok(!(await pc.locator('.queue-item').filter({hasText:'합성과세불일치'}).first().innerText()).includes('검토 완료 · '),'취소 유지 시 목록 표식 없음')
+    ok(!(await pc.locator('.queue-items .kd-row').filter({hasText:'합성과세불일치'}).first().innerText()).includes('검토 완료 · '),'취소 유지 시 목록 표식 없음')
     await shot(pc,'pc-09-reloaded-cancelled')
 
     // 업로드한 ERP 원본은 persisted:false 로만 읽혔고, 쓰기 요청은 검토 저장 API 뿐이다.
@@ -500,7 +500,7 @@ try{
     for(const name of ['전표 대조','사원 제출함','월별 집계'])tabHits.push(await hit(mobile,button(mobile,name),'360 탭 '+name))
     for(const name of ['전체','불일치','확인 필요','일치','검토 완료'])await hit(mobile,mobile.locator('.metrics.filters [data-status="'+name+'"]'),'360 필터 '+name)
     await hit(mobile,mobile.locator('input[aria-label="거래 목록 검색"]'),'360 거래 목록 검색')
-    await hit(mobile,mobile.locator('.queue-item').filter({hasText:'합성긴전표'}).first(),'360 거래 목록 항목')
+    await hit(mobile,mobile.locator('.queue-items .kd-row').filter({hasText:'합성긴전표'}).first(),'360 거래 목록 항목')
     await hit(mobile,mobile.locator('.review-grid .detail .section-title .link').filter({hasText:'기록 조회'}),'360 기록 조회')
     await hit(mobile,button(mobile,'판독값 보완'),'360 판독값 보완')
     await hit(mobile,button(mobile,'자료 추가'),'360 자료 추가')
@@ -520,12 +520,12 @@ try{
 
     // 실제 클릭: 필터 전환 후 복귀(대조표 상태 유지)
     await clickFilter(mobile,'불일치')
-    await mobile.waitForFunction(()=>document.querySelectorAll('.queue-item').length===1,null,{timeout:8000})
-    ok((await mobile.locator('.queue-item').first().innerText()).includes('합성과세불일치'),'360 불일치 필터 결과')
+    await mobile.waitForFunction(()=>document.querySelectorAll('.queue-items .kd-row').length===1,null,{timeout:8000})
+    ok((await mobile.locator('.queue-items .kd-row').first().innerText()).includes('합성과세불일치'),'360 불일치 필터 결과')
     await selectFinding(mobile,'합성과세불일치')
     await shot(mobile,'m-05-filter-mismatch')
     await clickFilter(mobile,'전체')
-    await mobile.waitForFunction(()=>document.querySelectorAll('.queue-item').length===4,null,{timeout:8000})
+    await mobile.waitForFunction(()=>document.querySelectorAll('.queue-items .kd-row').length===4,null,{timeout:8000})
 
     // 실제 클릭: 360px에서 검토 완료 → 검토 취소 토글
     await selectFinding(mobile,'합성과세불일치')

@@ -15,7 +15,7 @@ import {decideReceipt} from './workflow.ts'
 
 const root=resolve(import.meta.dirname,'..')
 const types:Record<string,string>={html:'text/html; charset=utf-8',js:'text/javascript; charset=utf-8',
-  css:'text/css; charset=utf-8',svg:'image/svg+xml',woff2:'font/woff2'}
+  css:'text/css; charset=utf-8',svg:'image/svg+xml',woff2:'font/woff2',png:'image/png'}
 
 export function createService(options:{dataDir:string;lookup?:LookupCatalog;codes?:Codes;env?:NodeJS.ProcessEnv;
     send?:typeof fetch;assets?:string;workbookAccounts?:number}) {
@@ -52,7 +52,7 @@ export function createService(options:{dataDir:string;lookup?:LookupCatalog;code
     if(!path.startsWith('/api/')){
       const file=path==='/'||path==='/index.html'?'index.html':path.slice(1)
       const type=types[file.split('.').pop()!]
-      if(req.method!=='GET'||!type||!(file==='index.html'||/^assets\/[a-zA-Z0-9._-]+\.(js|css|svg|woff2)$/.test(file))||
+      if(req.method!=='GET'||!type||!(file==='index.html'||/^assets\/[a-zA-Z0-9._-]+\.(js|css|svg|woff2|png)$/.test(file))||
          !existsSync(join(assets,file)))throw new ValidationError(404,'ASSET','화면을 찾을 수 없습니다. 웹 빌드를 확인하세요.')
       res.writeHead(200,{'Content-Type':type})
       res.end(readFileSync(join(assets,file)))
@@ -114,6 +114,27 @@ export function createService(options:{dataDir:string;lookup?:LookupCatalog;code
       if(!record||(user.role==='employee'&&record.employeeNormalized!==normalizeEmployeeNo(user.employeeNo)))
         throw new ValidationError(404,'NOT_FOUND','영수증을 찾을 수 없습니다.')
       return reply(res,{items:store.listReceiptWorkflow(record.id)})
+    }
+    const resolveCopy=/^\/api\/receipts\/([^/]+)\/duplicate-resolution$/.exec(path)
+    if(resolveCopy){
+      if(user.role!=='admin')throw new ValidationError(403,'ADMIN','관리자 권한이 필요합니다.')
+      if(req.method!=='POST')throw new ValidationError(405,'METHOD','지원하지 않는 요청입니다.')
+      const body=await jsonBody(req,1024)
+      if(auth.scope(req).role!=='admin')throw new ValidationError(403,'ADMIN','관리자 권한이 필요합니다.')
+      const {version,resolution}=body
+      if(typeof version!=='number'||!Number.isSafeInteger(version)||version<1||
+          (resolution!=='distinct'&&resolution!=='duplicate')||
+          Object.keys(body).some(k=>k!=='version'&&k!=='resolution')){
+        throw new ValidationError(422,'INVALID_RESOLUTION','최신 버전과 중복 판정이 필요합니다.')
+      }
+      const current=store.getReceipt(resolveCopy[1])
+      if(!current)throw new ValidationError(404,'NOT_FOUND','영수증을 찾을 수 없습니다.')
+      if(current.workflow.version!==version||current.duplicateState!=='suspect'||current.duplicateResolution){
+        throw new ValidationError(409,'STALE_RECEIPT','변경된 내역을 다시 조회하세요.')
+      }
+      const receipt=store.resolveDuplicateSuspect(current.id,resolution,version)
+      if(!receipt)throw new ValidationError(404,'NOT_FOUND','영수증을 찾을 수 없습니다.')
+      return reply(res,{receipt})
     }
     const decision=/^\/api\/receipts\/([^/]+)\/decision$/.exec(path)
     if(decision){

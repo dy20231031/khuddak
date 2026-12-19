@@ -94,7 +94,7 @@ try{
   assert.deepEqual(Buffer.from(await (await a(path+'/image')).arrayBuffer()),photo)
   const returned=(await (await a(path)).json()).receipt
   assert.equal(returned.workflow.reason,'결제 총액을 확인해 주세요.')
-  const fix=post({total:16000})
+  const fix=post({total:16000,projectId:'SYN-PRJ-001',purposeAccount:'SYN-EXP-01',purposeSubAccount:'SYN-EXP-01-01'})
   fix.method='PATCH'
   fix.headers['X-Receipt-Version']='2'
   const updated=(await (await a(path,fix)).json()).receipt

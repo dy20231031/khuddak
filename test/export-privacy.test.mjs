@@ -761,7 +761,8 @@ test('=, +, -, @로 시작하는 입력은 두 엑셀에서 수식이 아니라 
   }
 
   const f1Receipt = await registerWithImage(clientA, f1Input, PNG_A, dangerous.imageEqual)
-  const f2Receipt = await registerWithImage(clientA, f2Input, PNG_A, dangerous.imageAt)
+  const distinctImage = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=', 'base64')
+  const f2Receipt = await registerWithImage(clientA, f2Input, distinctImage, dangerous.imageAt)
   const f3Receipt = await registerJson(clientA, f3Input)
   const f4Receipt = await registerWithImage(clientB, f4Input, PNG_B, dangerous.bImage)
   const entries = [

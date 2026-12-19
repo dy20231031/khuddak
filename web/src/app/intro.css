@@ -1,0 +1,14 @@
+#brand-intro {
+  position: fixed;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  background: #fff;
+  z-index: 100;
+}
+#brand-intro img {
+  display: block;
+  width: min(92vw, 72dvh, 620px);
+  height: auto;
+}
+#root[hidden] { display: none; }

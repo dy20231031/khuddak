@@ -8,7 +8,7 @@ export type Project={id:string;name:string;active:boolean}
 export type Companion={type:'internal';employeeNo:string;name?:string}|{type:'external';name:string}
 export type Draft=Evidence & {employeeNo:string;merchantName:string;purposeAccount:string|null;purposeSubAccount:string|null;projectId:string|null;companions:Companion[]}
 export type Workflow={state:'submitted'|'returned'|'approved';reason:string|null;version:number;updatedAt:string|null}
-export type Receipt=Draft&{id:string;employeeName:string;department:string;totalCompanions:number;expenseAmount:number|null;image?:{url:string;mime:string};workflow?:Workflow}
+export type Receipt=Draft&{id:string;employeeName:string;department:string;totalCompanions:number;expenseAmount:number|null;image?:{url:string;mime:string};workflow?:Workflow;duplicateState?:'none'|'suspect'|'confirmed';duplicateOf?:string|null;settlementEligible?:boolean;duplicateResolution?:'distinct'|'duplicate'|null}
 export type Settings={reviewModel?:import('./Connections').Engine;profile?:string;organization:string;workbookAccounts:number;enswer?:boolean;provider:{enabled:boolean;source:string;model:string|null}}
 export const stateNames={submitted:'제출 완료',returned:'보완 요청',approved:'승인 완료'} as const
 export const stateName=(r:Receipt)=>stateNames[r.workflow?.state??'submitted']
@@ -23,9 +23,11 @@ export function monthNow(){
 export const reason=(e:unknown)=>e instanceof Error?e.message:'작업을 완료하지 못했습니다.'
 export class ApiError extends Error{
   readonly code:string
-  constructor(code:string,message:string){
+  readonly duplicateOf?:string
+  constructor(code:string,message:string,duplicateOf?:string){
     super(message)
     this.code=code
+    this.duplicateOf=duplicateOf
   }
 }
 export const post=(body:unknown,method='POST'):RequestInit=>({method,headers:{'Content-Type':'application/json'},body:JSON.stringify(body)})
@@ -49,7 +51,9 @@ export async function checked(path:string,init:RequestInit={}) {
       window.dispatchEvent(new Event('khuddak:changed'))
     }
     if(response.status===401&&path!=='/session')window.dispatchEvent(new Event('khuddak:expired'))
-    throw new ApiError(details?.error?.code??'REQUEST',details?.error?.message??'요청을 처리하지 못했습니다. 다시 확인하세요.')
+    const ownId=details?.error?.details?.duplicateOf
+    throw new ApiError(details?.error?.code??'REQUEST',details?.error?.message??'요청을 처리하지 못했습니다. 다시 확인하세요.',
+      typeof ownId==='string'&&/^[a-z0-9-]+$/i.test(ownId)?ownId:undefined)
   }
   if(path==='/session'&&init.method==='DELETE')clearView()
   if(path==='/session'&&response.headers.has('x-khuddak-view'))view=response.headers.get('x-khuddak-view')!

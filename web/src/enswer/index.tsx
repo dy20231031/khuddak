@@ -79,9 +79,11 @@ function AssistantMessage({
       ) : null}
       {reply.tables && reply.tables.length > 0
         ? reply.tables.map((table, index) => (
-            <div key={`${index}-${table.title}`} className="enswer-table-wrap">
-              <table className="enswer-table">
-                <caption className="enswer-table-title">{table.title}</caption>
+            <div key={`${index}-${table.title}`} className="enswer-table-section">
+              <details open={table.rows.length > 1}>
+              <summary>{table.title}</summary>
+              <div className="enswer-table-wrap" tabIndex={0} role="region" aria-label={table.title}>
+              <table className="enswer-table" aria-label={table.title}>
                 <thead>
                   <tr>
                     {table.columns.map((column, colIndex) => (
@@ -102,7 +104,9 @@ function AssistantMessage({
                   ))}
                 </tbody>
               </table>
+              </div>
               {table.note ? <p className="enswer-table-note">{table.note}</p> : null}
+              </details>
             </div>
           ))
         : null}
@@ -249,7 +253,7 @@ export function EnswerChat(props: EnswerChatProps): ReactElement {
         )}
         {pending ? (
           <div className="enswer-msg enswer-msg-assistant enswer-pending" role="status">
-            <span className="enswer-role">ENSWER</span>
+            <span className="enswer-role">엔서</span>
             <p className="enswer-bubble">{ENSWER_LOADING_MESSAGE}</p>
           </div>
         ) : null}

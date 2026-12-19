@@ -61,7 +61,8 @@ test('소스 보관 | 격리 Git 저장소에서 포함 범위·재현성·변�
     'server/test/enswer/helper.ts',
     'server/src/enswer/lookup.ts','server/test/enswer/lookup.test.ts','web/src/enswer/form.tsx',
     'web/src/app/enswer-dock.css','web/src/app/original.css','vision/layout.py','web/e2e/monthly.mjs']
-  for(const name of accepted)if(name!==script)put(name,name==='web/src/app-cases.json'?'{"synthetic":true}':payload)
+  for(const name of accepted)if(name!==script)put(name,/\.(woff2|png)$/.test(name)?readFileSync(join(root,name)):
+    name==='web/src/app-cases.json'?'{"synthetic":true}':payload)
   const blocked=['.env','.env.example','access.json','deploy/keys.pem','credentials.json','web/dist/bundle.js',
     'integration/uploads/test.ts','vision/__pycache__/work.py','web/src/.local/override.ts','server/src/private/data.ts',
     'web/src/node_modules/pkg/entry.ts','server/src/db/row.ts','vision/snapshots/item.py','server/src/secret.ts',
@@ -93,6 +94,14 @@ test('소스 보관 | 격리 Git 저장소에서 포함 범위·재현성·변�
     pack(out,[],1)
     assert.equal(readFileSync(file,'utf8'),'changed')
     pack(repo,[],1)
+  })
+  await t.test('시작 이미지와 이름이 같아도 바이트가 다르면 포함할 수 없다',()=>{
+    const name='web/src/app/enscape.png'
+    put(name,marker)
+    commit()
+    pack(again,[],1)
+    put(name,readFileSync(join(root,name)))
+    commit()
   })
   await t.test('승인된 파일의 개인 경로, 비밀, 비합성 입력과 링크를 차단한다',()=>{
     const path=['C:','Users',marker,'document'].join('/')
