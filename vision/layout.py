@@ -23,10 +23,15 @@ def identity(words):
         return True
     # A sideways scan often loses registration labels. Keep distinct product
     # and payment blocks without interpreting a reference as a business ID.
-    if not (sideways(words) and '신용' in text and '카드' in text):
+    if '신용' not in text or '카드' not in text:
         return False
     references = {w.text.strip() for w in words if re.fullmatch(r'\d{7,12}', w.text.strip())}
-    return len(references) >= 2 and ((date and '상품' in text) or (price and len(words) >= 18))
+    if len(references) < 2:
+        return False
+    products = '상품' in text or '품목' in text
+    if not sideways(words):
+        return bool(date and products and price and len(words) >= 18)
+    return (date and products) or (price and len(words) >= 18)
 
 
 def sideways(words):

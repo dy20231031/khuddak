@@ -334,6 +334,74 @@ def reread_tax_amount(image, row, read_line):
     return Word(parsed[1], min(score, confidence), amount.left, top, right, bottom, reread=field)
 
 
+def aligned_vat_label(image, words, read_line):
+    """Read a broken VAT label in the column of a clear tax-base label."""
+    current, evidence = extract(words)
+    supply = evidence.get('taxableSupply')
+    if current['vat'] is not None or not supply or current['total'] is None:
+        return None
+    rows = lines(words)
+    index = next(i for i, row in enumerate(rows) if supply in row)
+    if len(rows[index]) != 2 or rows[index][-1] != supply:
+        return None
+    anchor = rows[index][0]
+    if (min(anchor.score, supply.score) < .85 or anchor.right - anchor.left < supply.height * 1.3
+            or anchor.right >= supply.left or amount_label(compact(anchor.text)) != 'taxableSupply'):
+        return None
+    # Require a single printed price in the immediately adjacent band. Never
+    # calculate VAT, infer it from the row order or reuse another field's price.
+    nearby = [row for row in rows[index+1:index+3]
+              if .45 < (row[-1].y - supply.y) / supply.height < 1.2
+              and abs(row[-1].right - supply.right) <= 1.8 * supply.height]
+    if len(nearby) != 1:
+        return None
+    row = nearby[0]
+    price = row[-1]
+    left_text = compact(row_text(row[:-1]))
+    if (price in evidence.values() or price.score < .93 or price.height < 12
+            or not re.fullmatch(r'[₩￦\d\s.,]+원?', price.text) or money(price.text) is None
+            or CARD.search(left_text) or re.search(r'\d|할인|적립|취소|번호|잔액|포인트|거스름|면세|합계', left_text)
+            or amount_label(left_text) or any(amount_label(compact(w.text)) for w in row[:-1])):
+        return None
+    # A reread is optional. Accept only when the independently printed
+    # components balance; do not fill an absent exemption with a numeric zero.
+    printed = current['taxableSupply'] + money(price.text)
+    if current['exempt'] is not None:
+        printed += current['exempt']
+    if printed != current['total']:
+        return None
+    # The label and the price can sit at different heights on a skewed photo.
+    # Project the measured row offset, then compare differently padded crops.
+    center = price.y + anchor.y - supply.y
+    reads = []
+    for scale, margin in ((.76, .08), (.72, 0), (.95, .07)):
+        pad = margin * supply.height
+        left = max(0, round(anchor.left - pad))
+        right = min(price.left - 3, round(anchor.right + pad))
+        top = max(0, round(center - price.height * scale / 2))
+        bottom = min(image.height, round(center + price.height * scale / 2))
+        if right <= left or bottom <= top:
+            return None
+        label, score = read_line(image.crop((left, top, right, bottom)))
+        label = compact(label)
+        if score < .85:
+            continue
+        if re.fullmatch(r'부가(?:가치)?세(?:액)?|VAT', label):
+            reads.append((label, score))
+        elif amount_label(label) or re.search('할인|면세|적립|포인트|취소', label):
+            return None
+    if (len(reads) < 2 or len({label for label, _ in reads}) != 1
+            or max(score for _, score in reads) < .92):
+        return None
+    # Preserve the original digit box for the reviewer, as in recover_labels.
+    tag = Word(reads[0][0], min(score for _, score in reads),
+               price.left-3, price.top, price.left-1, price.bottom, reread='vat')
+    updated, proof = extract([*words, tag])
+    if proof.get('vat') != price or any(updated[k] != current[k] for k in current if k not in ('warning', 'vat')):
+        return None
+    return tag
+
+
 def recover_labels(image, words, read_line):
     """Read the printed label next to a detached price without guessing a missing amount."""
     if not read_line or not words:
@@ -380,7 +448,9 @@ def recover_labels(image, words, read_line):
         # Two different rows for one field need a human decision.
         if len({w.reread for w in replacements.values()}) == len(replacements):
             words = [replacements.get(w, w) for w in words]
-    return [*words, *labels]
+    combined = [*words, *labels]
+    extra = aligned_vat_label(image, combined, read_line)
+    return [*combined, extra] if extra else combined
 
 
 def amount_label(label):
