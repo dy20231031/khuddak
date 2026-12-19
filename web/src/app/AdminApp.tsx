@@ -4,7 +4,7 @@ import {api,monthNow,post,readERP,reason,won,type Decision,type Receipt,type Set
 import {acceptedFiles,BatchRecovery,readBatch,upload,type Upload} from './BatchRecovery'
 import {Alert,amounts,Flag,Icon,InfoFields,Month} from './common'
 import {Monthly} from './Monthly'
-import {compareRows,demo,evidence,fingerprint} from './compare'
+import {compareRows,demo,evidenceNote,fingerprint,revisedScan} from './compare'
 import {Inbox} from './Inbox'
 import {OriginalViewer} from './OriginalViewer'
 import {EnswerDock} from './EnswerDock'
@@ -23,8 +23,8 @@ function queryText(f:Finding){
 }
 
 
-type PanelProps={status:Status;rows:ReturnType<typeof compareRows>;reasons:string[];confirmed:boolean;busy:boolean;onConfirm:()=>void}
-function ComparePanel({status,rows,reasons,confirmed,busy,onConfirm}:PanelProps){
+type PanelProps={status:Status;rows:ReturnType<typeof compareRows>;reasons:string[];basis?:string;confirmed:boolean;busy:boolean;onConfirm:()=>void}
+function ComparePanel({status,rows,reasons,basis,confirmed,busy,onConfirm}:PanelProps){
   return <section className="compare block">
     <div className="section-title"><h3>항목별 대조</h3>
       <button className={confirmed?'btn':'btn primary'} disabled={busy} onClick={onConfirm}><Icon name="check"/>{confirmed?'검토 취소':'검토 완료'}</button></div>
@@ -38,7 +38,11 @@ function ComparePanel({status,rows,reasons,confirmed,busy,onConfirm}:PanelProps)
         <td data-label="차액">{r.delta}</td><td data-label="전표행" className="source-line">{r.line}</td>
       </tr>)}</tbody></table></div>
     <div className="explanation"><Flag value={status}/><div>{reasons.map(r=><p key={r}>{r}</p>)}
-      {rows.filter(r=>r.suggestion).map(r=><b key={r.label}>{r.label} 권장값 {r.suggestion}</b>)}</div></div>
+      {basis&&<small>{basis}</small>}
+      {rows.filter(r=>r.suggestion).map(r=><div key={r.label}>
+        <span>현재 ERP {r.label} {r.erp}</span>
+        <b>{r.label} 권장값 {r.suggestion}</b>
+      </div>)}</div></div>
     <small>검토 이력만 남기며 ERP에 직접 쓰지 않습니다.</small>
   </section>
 }
@@ -217,7 +221,7 @@ export function AdminApp({settings,locked=false}:{settings:Settings;locked?:bool
   function changeSource(newValue:Scan){
     const original=f?.scan
     const index=original?scans.indexOf(original):-1
-    const value={...newValue,corrected:true,original:original?.original??(original?evidence(original):undefined)}
+    const value=original?revisedScan(original,newValue):newValue
     if(index<0){setScans(prev=>[...prev,value]);select(scans.length)}
     else setScans(prev=>prev.map((s,i)=>i===index?value:s))
     show('전체');find('');edit(null);identify([])
@@ -311,7 +315,7 @@ export function AdminApp({settings,locked=false}:{settings:Settings;locked?:bool
               <div className="sources">
                 <div><small>영수증 원본</small><strong>{source?.file||'원본 미연결'}</strong>
                   <p>{source?.location}</p>
-                  {source&&<small>{source.source}{source.corrected?' · 직접 보완':''}</small>}</div>
+                  {source&&<small>{source.source}{source.corrected?' · 직접 보완':''}{source.checkedAgainstOriginal?' · 관리자 원본 확인':''}</small>}</div>
                 <div><small>ERP 전표</small><strong>{f.row?.voucherNo||source?.voucherNo||'전표 미연결'}</strong>
                   <p>{tables(f)||'행 미연결'}</p><small>비용 {won(f.row?.expense)} · 부가세 {won(f.row?.vat)}</small></div>
               </div>
@@ -326,12 +330,17 @@ export function AdminApp({settings,locked=false}:{settings:Settings;locked?:bool
                   return url?<figure key={k}><figcaption>{label}</figcaption><OriginalViewer title={label} thumbnail={label+' 원본 부분'} src={url}/></figure>:null
                 })}</div>}
                 {source.employee&&<small>사원 입력 · {source.employee.merchantName} · 총액 {won(source.employee.total)} · 부가세 {won(source.employee.vat)}</small>}
-                {source.original&&<details><summary>보완 전 판독값</summary><p>{source.original.merchantName} · {source.original.paidOn} · 총액 {won(source.original.total)} · 과세 {won(source.original.taxableSupply)} · 부가세 {won(source.original.vat)}</p></details>}
+                {source.original&&<details><summary>보완 전 판독값</summary><p>{source.original.merchantName} · {source.original.paidOn} · 총액 {won(source.original.total)} · 과세 {won(source.original.taxableSupply)} · 면세 {won(source.original.exempt)} · 부가세 {won(source.original.vat)}</p></details>}
                 {editing&&<div className="correction block">
                   <div className="field-grid"><label>연결 전표<select value={editing.voucherNo??''} onChange={e=>edit({...editing,voucherNo:e.target.value||null,selectedId:undefined})}>
                     <option value="">전체에서 검색</option>{vouchers.map(v=><option key={v}>{v}</option>)}</select></label>
-                    <label>원본 위치<input value={editing.location} onChange={e=>edit({...editing,location:e.target.value})}/></label></div>
-                  <InfoFields value={editing} admin change={d=>edit({...editing,...d,selectedId:undefined})}/>
+                    <label>원본 위치<input value={editing.location} onChange={e=>edit({...editing,location:e.target.value,checkedAgainstOriginal:false})}/></label></div>
+                  <InfoFields value={editing} admin change={d=>edit({...editing,...d,selectedId:undefined,checkedAgainstOriginal:false})}/>
+                  {editing.source!=='직접 입력'&&<label className="check">
+                    <input type="checkbox" checked={!!editing.checkedAgainstOriginal}
+                      onChange={e=>edit({...editing,checkedAgainstOriginal:e.target.checked})}/>
+                    원본의 거래처·결제일·금액을 직접 확인했습니다.
+                  </label>}
                   <div className="actions"><button className="btn" onClick={()=>edit(null)}>취소</button><button className="btn primary" onClick={()=>changeSource(editing)}>보완 후 다시 대조</button></div>
                 </div>}
                 {(f.candidates.length>1||!f.row)&&!!f.candidates.length&&<details open={!f.row}>
@@ -341,7 +350,7 @@ export function AdminApp({settings,locked=false}:{settings:Settings;locked?:bool
                       setScans(prev=>prev.map(s=>s===source?{...source,selectedId:c.row.id}:s));show('전체');identify([])
                     }}>이 거래 선택</button></div>)}</details>}
               </>}
-              <ComparePanel status={f.status} rows={compareRows(f)} reasons={f.reasons}
+              <ComparePanel status={f.status} rows={compareRows(f)} reasons={f.reasons} basis={evidenceNote(f)}
                 confirmed={!!current?.confirmed} busy={busy||loading||!current||!!editing} onConfirm={confirmFinding}/>
               {current?.stamp&&<small>마지막 확인 변경 · {new Date(current.stamp).toLocaleString('ko-KR')}</small>}
               {settings.provider.enabled&&!demoMode&&f.scan&&f.row&&<Onsite key={ref} finding={f}/>}
