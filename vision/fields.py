@@ -219,6 +219,17 @@ def merchant_name(rows):
     return min(headings)[2] if headings else None
 
 
+# A suffix alone is not address evidence ("반드시", "제시", "방문시").
+MUNICIPAL_CITIES = frozenset("""
+수원시 성남시 의정부시 안양시 부천시 광명시 평택시 동두천시 안산시 고양시 과천시 구리시 남양주시
+오산시 시흥시 군포시 의왕시 하남시 용인시 파주시 이천시 안성시 김포시 화성시 광주시 양주시 포천시 여주시
+춘천시 원주시 강릉시 동해시 태백시 속초시 삼척시 청주시 충주시 제천시 천안시 공주시 보령시 아산시
+서산시 논산시 계룡시 당진시 전주시 군산시 익산시 정읍시 남원시 김제시 목포시 여수시 순천시 나주시
+광양시 포항시 경주시 김천시 안동시 구미시 영주시 영천시 상주시 문경시 경산시 창원시 진주시 통영시
+사천시 김해시 밀양시 거제시 양산시 제주시 서귀포시
+""".split())
+
+
 def locate_city(text):
     # OCR often joins the province and city. Do not treat "결제일시" or a shop name as a city.
     line = normalize("NFKC", text).strip()
@@ -227,8 +238,10 @@ def locate_city(text):
     m = re.search(r'(?:^|\s)(서울|부산|인천|대구|광주|대전|울산|세종)(?:특별자치시|특별시|광역시|시(?=\s|[가-힣]+구|$)|\s+(?=[가-힣]+[구군]))', line)
     if m:
         return m[1] + '시'
-    m = re.search(r'(?:^|\s)([가-힣]{2,4}?시)(?=\s|[가-힣]{1,5}구|$)', line)
-    return m[1] if m and not re.search('일시|결제시|승인시|주문시|안내시|사용시|표시|구매시', m[1]) else None
+    for m in re.finditer(r'(?:^|\s)([가-힣]{2,4}?시)(?=\s|[가-힣]{1,5}구|$)', line):
+        if m[1] in MUNICIPAL_CITIES:
+            return m[1]
+    return None
 
 
 def valid_registration_digits(value):
@@ -494,6 +507,45 @@ def overlapping_label(words):
     return label if any(re.fullmatch(p, label) for _, p in LABELS) else ''
 
 
+def printed_supply(row):
+    """Bind a specific printed supply label to its price, not a count in the same row."""
+    text = normalize('NFKC', row_text(row))
+    first = re.search(r'\d', text)
+    if not first:
+        return None
+    label = compact(text[:first.start()]).removesuffix('원').removesuffix('W')
+    if not re.fullmatch(r'과세(?:물품|상품|대상|물건|매출)?(?:공급)?(?:가액|금액)|공급(?:가액|금액)', label):
+        return None
+    tail = text[first.start():]
+    if not re.fullmatch(r'[\d\s,.원₩Ww]+', tail) or money(text) is None:
+        return None
+    hits = list(AMOUNT.finditer(tail))
+    prices = [h for h in hits if re.search(r'[,.\s]', h[0])
+              or tail[h.end():].lstrip().startswith('원')
+              or text[:first.start()+h.start()].rstrip().endswith(('₩', 'W', 'w'))]
+    if len(hits) > 1:
+        # Only a uniquely currency-formatted price can displace a stray counter.
+        if len(prices) != 1 or any(len(h[0]) > 2 for h in hits if h is not prices[0]):
+            return ()
+        hit = prices[0]
+    elif hits:
+        hit = hits[0]
+    else:
+        return None
+    value = money(hit[0])
+    if value is None:
+        return None
+    offset = first.start() + hit.start()
+    for word in row:
+        size = len(normalize('NFKC', word.text.strip()))
+        if offset < size:
+            if offset + len(hit[0]) > size:
+                return None
+            return (5 if prices else 4), value, word
+        offset -= size + 1
+    return None
+
+
 def extract(words):
     values = {k: None for k in ('businessNo', 'merchantName', 'paidOn', 'approvalNo', 'city', *KEYS)}
     amounts = {k: [] for k in KEYS}
@@ -502,6 +554,7 @@ def extract(words):
     result_rows = lines(words)
     values['merchantName'] = merchant_name(result_rows)
     check_label = False
+    ambiguous_supply = False
     for index, row in enumerate(result_rows):
         text = row_text(row)
         key = compact(text)
@@ -518,6 +571,13 @@ def extract(words):
             if approval:
                 values['approvalNo'] = approval[1]
         if CARD.search(key) or re.search('승인번호|수량|상품명|잔액|할인합계|영수증번호|취소금액|포인트|거스름', key):
+            continue
+        supply = printed_supply(row)
+        if supply is not None:
+            if supply:
+                amounts['taxableSupply'].append((*supply, row))
+            else:
+                ambiguous_supply = True
             continue
         for j, word in reversed(list(enumerate(row))):
             amount = money(word.text)
@@ -551,6 +611,8 @@ def extract(words):
         warnings.append('다시 읽은 금액이 있습니다. 원본 숫자를 확인하세요.')
     if check_label:
         warnings.append('겹쳐 읽힌 금액 항목이 있습니다. 원본의 항목명을 확인하세요.')
+    if ambiguous_supply:
+        warnings.append('과세 공급가액 후보가 여러 개입니다. 원본 숫자를 확인하세요.')
     if len(identities) > 1:
         warnings.append('사업자번호 후보가 여러 개입니다.')
     for field, choices in amounts.items():
@@ -559,6 +621,10 @@ def extract(words):
         priority, amount, word, _ = max(choices, key=lambda hit: (hit[0], hit[2].score))
         if len({c[1] for c in choices if c[0] == priority}) > 1:
             warnings.append('같은 항목에 금액 후보가 여러 개입니다.')
+            if field == 'taxableSupply':
+                continue
+        if field == 'taxableSupply' and any(c[1] != amount and c[0] >= 4 for c in choices):
+            warnings.append('과세 공급가액의 다른 판독값이 있습니다. 원본 숫자를 확인하세요.')
         if word.score < .8:
             warnings.append('숫자가 흐릿합니다.')
         values[field] = amount
