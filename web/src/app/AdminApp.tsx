@@ -104,6 +104,7 @@ export function AdminApp({settings,locked=false}:{settings:Settings;locked?:bool
   const visible=(k:Filter)=>findings.map((_,i)=>i).filter(i=>count(k,i)&&queryText(findings[i]).includes(search.toLowerCase()))
   const positions=visible(filter)
   const mode=demoMode?'합성 예시 · 모의 판독':'로컬 OCR'
+  const unresolved=jobs.some(j=>j.state==='failed'||j.state==='stopped'||j.state==='waiting')
   const comparison=useMemo(()=>{
     if(!settings.enswer||loading||busy||editing||!lines.length||!scans.length||
        !findings.length||refs.length!==findings.length||refs.some(ref=>!decisions[ref]))return
@@ -111,9 +112,10 @@ export function AdminApp({settings,locked=false}:{settings:Settings;locked?:bool
     const confirmed=refs.filter(ref=>decisions[ref].confirmed).length
     const matched=findings.filter(f=>f.status==='일치').length
     const mismatch=findings.filter(f=>f.status==='불일치').length
-    return {source:demoMode?mode:scans.some(s=>s.corrected||s.source==='직접 입력')?'직접 입력·보완 포함':mode,
+    const source=demoMode?mode:scans.some(s=>s.corrected||s.source==='직접 입력')?'직접 입력·보완 포함':mode
+    return {source:unresolved||jobs.some(j=>j.state==='partial')?source+' · 판독된 자료만 집계':source,
       counts:{total,matched,mismatch,needsReview:total-matched-mismatch,confirmed,unreviewed:total-confirmed}}
-  },[settings.enswer,loading,busy,editing,lines,scans,findings,refs,decisions,demoMode,mode])
+  },[settings.enswer,loading,busy,editing,lines,scans,findings,refs,decisions,demoMode,mode,unresolved,jobs])
   const isActive=!!(scans.length||lines.length||jobs.length)
   const fileCount=demoMode?new Set(scans.map(s=>s.file)).size:jobs.length
   const partialCount=jobs.filter(j=>j.state==='partial').length
@@ -274,7 +276,8 @@ export function AdminApp({settings,locked=false}:{settings:Settings;locked?:bool
         </>}
         {isActive&&<div className="actions"><small>{ledgerName||'ERP 미선택'} · {lines.length}행 · 원본 파일 {fileCount}개 · 영수증 후보 {scans.length}건
           {partialCount>0&&' · 일부만 반영한 원본 '+partialCount+'개'}{elapsed>0&&' · 직전 분석 '+elapsed+'초'}</small>
-          {!demoMode&&<label className="check"><input type="checkbox" disabled={loading||busy} checked={coverage} onChange={e=>{cover(e.target.checked);resetFocus()}}/>대상 전표의 증빙을 모두 올림</label>}</div>}
+          {!demoMode&&<label className="check"><input type="checkbox" disabled={recoveryDisabled||unresolved} checked={coverage} onChange={e=>{cover(e.target.checked);resetFocus()}}/>대상 전표의 증빙을 모두 올림</label>}</div>}
+        {!loading&&unresolved&&<small>증빙 누락 판정은 보류 중입니다. 남은 파일을 다시 읽거나 해당 전표와 무관한 파일을 제외한 후 전체 증빙을 확인하세요.</small>}
         {loading&&<div className="actions"><span role="status" className="progress">{progress}</span>
           {cancel.current&&<button className="btn" onClick={()=>cancel.current?.abort()}>중단</button>}</div>}
         <BatchRecovery jobs={jobs} disabled={recoveryDisabled} run={run} dismiss={dismiss}/>
