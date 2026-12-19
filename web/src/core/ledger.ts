@@ -225,7 +225,7 @@ function amountEvidence(s:Scan,row:Transaction|null,fields:ReturnType<typeof fie
   if(row.total===null||row.vat===null||row.taxableSupply===null)
     return '전표의 총액·과세·부가세를 모두 비교할 수 없어 수정 권장을 보류합니다.'
   if(s.checkedAgainstOriginal||s.source==='직접 입력')return
-  if(!s.location?.trim())return '판독한 영수증의 원본 위치를 확인하세요.'
+  if((s.source||s.fingerprint||s.originalFile)&&!s.location?.trim())return '판독한 영수증의 원본 위치를 확인하세요.'
   if(changes.some(f=>f.key==='vat'||(f.key==='total'&&(s.fingerprint||s.originalFile||s.source))))
     return '결제금액 또는 부가세가 전표와 다릅니다. 판독값만으로 수정을 권장할 수 없어 원본 숫자 확인이 필요합니다.'
   if(s.employee&&s.employee.taxableSupply!=null&&s.employee.taxableSupply!==taxableSupply)
