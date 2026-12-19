@@ -3,11 +3,12 @@ import {reconcile,type Finding,type Line,type Scan,type Status} from '../core/le
 import {api,monthNow,post,readERP,reason,won,type Decision,type Receipt,type Settings} from './api'
 import {acceptedFiles,BatchRecovery,readBatch,upload,type Upload} from './BatchRecovery'
 import {Alert,amounts,Flag,Icon,InfoFields,Month} from './common'
+import {Connections,type Engine} from './Connections'
 import {Monthly} from './Monthly'
 import {compareRows,demo,evidence,fingerprint} from './compare'
 import {Inbox} from './Inbox'
-import {OriginalViewer} from './OriginalViewer'
 import {EnswerDock} from './EnswerDock'
+import {OriginalViewer} from './OriginalViewer'
 
 const states:Status[]=['불일치','확인 필요','일치']
 const empty:Scan={merchantName:null,businessNo:null,paidOn:null,approvalNo:null,total:null,taxableSupply:null,exempt:null,vat:null,source:'직접 입력',location:'직접 입력'}
@@ -43,30 +44,35 @@ function ComparePanel({status,rows,reasons,confirmed,busy,onConfirm}:PanelProps)
   </section>
 }
 
-function Onsite({finding:f}:{finding:Finding}){
+function Recheck({finding:f,kind}:{finding:Finding;kind:Engine}){
+  const onsite=kind==='onsite'
+  const personal=kind==='openai'||kind==='deepseek'
+  const label=onsite?'사내 LLM':personal?'개인 API':'PC 로컬 LLM'
   const [agree,setAgree]=useState(false)
   const [busy,wait]=useState(false)
   const [note,say]=useState('')
   async function check(){
     if(!f.scan||!f.row||busy||!agree)return
     const money=({total,vat,exempt,taxableSupply}:Scan|NonNullable<Finding['row']>)=>({total,vat,exempt,taxableSupply})
-    wait(true);say('현장 응답 대기 중 · 다른 항목의 검토를 계속할 수 있습니다.')
+    wait(true);say('응답을 기다리고 있습니다. 다른 항목도 검토할 수 있습니다.')
     try{
-      const input={manual:true,anonymous:true,receipt:money(f.scan),erp:money(f.row)}
-      const result=await api<{source:string;status:string;inspect:(keyof typeof amounts)[]}>('/onsite/check',{...post(input),signal:AbortSignal.timeout(95000)})
+      const input={kind,manual:true,anonymous:true,...(personal?{sample:Number(f.scan.fingerprint?.slice(5))}:{receipt:money(f.scan),erp:money(f.row)})}
+      const result=await api<{source:string;status:string;inspect:(keyof typeof amounts)[]}>(onsite?'/onsite/check':'/admin/review',{...post(input),signal:AbortSignal.timeout(95000)})
       say(result.source+' · '+(result.status==='balanced'?'금액 일치':result.status==='missing'?'항목 확인 필요':'금액 차이')+' '+result.inspect.map(k=>amounts[k]).join(', '))
     }catch(e){say(reason(e))}finally{wait(false);setAgree(false)}
   }
   return <div className="onsite block">
-    <h3>최종 평가용 금액 재검토</h3>
-    <label className="check"><input type="checkbox" checked={agree} onChange={e=>setAgree(e.target.checked)}/>사내 Wi-Fi 연결과 비식별 금액 한 건 전송을 확인했습니다.</label>
-    <button className="btn" disabled={!agree||busy} onClick={check}>사내 LLM으로 한 건 확인</button>
+    <h3>{label} 금액 재검토</h3>
+    <label className="check"><input type="checkbox" checked={agree} onChange={e=>setAgree(e.target.checked)}/>{onsite?'사내 Wi-Fi 연결과 비식별 금액 한 건 전송을 확인했습니다.':personal?'수정 전 합성 예시 한 건을 전송합니다. 요금이 발생할 수 있습니다.':'로컬 모델에 금액 한 건을 보냅니다.'}</label>
+    <button className="btn" disabled={!agree||busy} onClick={check}>{label}{personal?'로':'으로'} 한 건 확인</button>
     {note&&<small role="status">{note}</small>}
   </div>
 }
 
 export function AdminApp({settings,locked=false}:{settings:Settings;locked?:boolean}){
-  const [tab,view]=useState<'compare'|'summary'|'inbox'>('compare')
+  const [tab,view]=useState<'compare'|'summary'|'inbox'|'connections'>('compare')
+  const [engine,setEngine]=useState<Engine>(settings.reviewModel??(settings.provider.enabled?'onsite':'none'))
+  const personal=engine==='openai'||engine==='deepseek'
   const [month,setMonth]=useState(monthNow)
   const [scans,setScans]=useState<Scan[]>([])
   const [jobs,setJobs]=useState<Upload[]>([])
@@ -235,16 +241,17 @@ export function AdminApp({settings,locked=false}:{settings:Settings;locked?:bool
   }
   const source=f?.scan
   return <>
-    {settings.enswer&&!locked&&<EnswerDock role="admin" comparison={comparison}/>}
+    {settings.enswer&&!locked&&tab!=='connections'&&<EnswerDock role="admin" comparison={comparison}/>}
     <div className="headline">
-      <div><h1>재무 검토</h1><p>{mode} · {settings.provider.enabled?'사내 LLM 수동 검토 가능':'사내 LLM 꺼짐'}</p></div>
+      <div><h1>재무 검토</h1><p>{tab==='connections'?'ERP와 AI 연결 설정':mode+' / '+(engine==='onsite'?'사내 LLM 수동 검토 가능':engine==='ollama'?'PC 로컬 LLM':personal?'개인 API는 합성 예시 전용':'추가 모델 꺼짐')}</p></div>
       <div className="segmented">
         <button aria-pressed={tab==='compare'} onClick={()=>view('compare')}>전표 대조</button>
         <button aria-pressed={tab==='inbox'} onClick={()=>view('inbox')}>사원 제출함</button>
         <button aria-pressed={tab==='summary'} onClick={()=>view('summary')}>월별 집계</button>
+        <button aria-pressed={tab==='connections'} onClick={()=>view('connections')}>연결 설정</button>
       </div>
     </div>
-    {tab==='summary'?<Monthly month={month} setMonth={setMonth}/>:tab==='inbox'?<Inbox month={month} setMonth={setMonth}/>:<>
+    {tab==='connections'?<Connections changed={setEngine}/>:tab==='summary'?<Monthly month={month} setMonth={setMonth}/>:tab==='inbox'?<Inbox month={month} setMonth={setMonth}/>:<>
       <section className="panel import block">
         <div className="section-title">
           <div className="actions"><h2>대조 자료</h2><Flag value={mode}/></div>
@@ -344,7 +351,9 @@ export function AdminApp({settings,locked=false}:{settings:Settings;locked?:bool
               <ComparePanel status={f.status} rows={compareRows(f)} reasons={f.reasons}
                 confirmed={!!current?.confirmed} busy={busy||loading||!current||!!editing} onConfirm={confirmFinding}/>
               {current?.stamp&&<small>마지막 확인 변경 · {new Date(current.stamp).toLocaleString('ko-KR')}</small>}
-              {settings.provider.enabled&&!demoMode&&f.scan&&f.row&&<Onsite key={ref} finding={f}/>}
+              {engine!=='none'&&f.scan&&f.row&&
+                (personal?demoMode&&/^demo-[012]$/.test(f.scan.fingerprint??''):engine==='ollama'||!demoMode)&&
+                <Recheck key={ref+engine} finding={f} kind={engine}/>}
             </>:<div className="empty">목록에서 검토할 거래를 선택하세요.</div>}
           </section>
         </div>
