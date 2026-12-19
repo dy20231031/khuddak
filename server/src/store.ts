@@ -19,6 +19,8 @@ export type ImageMeta = {
   sha256?: string
 }
 
+export type ReceiptDuplicateResolution = 'distinct' | 'duplicate'
+
 export type ReceiptRecord = {
   id: string
   employeeNo: string
@@ -48,6 +50,8 @@ export type ReceiptRecord = {
   } | null
   duplicateState: ReceiptDuplicateState
   duplicateOf: string | null
+  duplicateResolution: ReceiptDuplicateResolution | null
+  duplicateResolvedAt: string | null
   settlementEligible: boolean
   createdAt: string
   updatedAt: string
@@ -139,6 +143,8 @@ export class SqliteStore {
         image_hash TEXT,
         duplicate_state TEXT NOT NULL DEFAULT 'none',
         duplicate_of TEXT,
+        duplicate_resolution TEXT,
+        duplicate_resolved_at TEXT,
         created_at TEXT NOT NULL,
         updated_at TEXT NOT NULL
       );
@@ -197,6 +203,8 @@ export class SqliteStore {
       ['image_hash', 'TEXT'],
       ['duplicate_state', "TEXT NOT NULL DEFAULT 'none'"],
       ['duplicate_of', 'TEXT'],
+      ['duplicate_resolution', 'TEXT'],
+      ['duplicate_resolved_at', 'TEXT'],
     ]
     for (const [name, definition] of additions) {
       if (!columns.has(name)) this.db.exec(`ALTER TABLE receipts ADD COLUMN ${name} ${definition}`)
@@ -215,7 +223,8 @@ export class SqliteStore {
       .prepare(
         `SELECT id, employee_no, employee_normalized, paid_on, created_at,
                 business_no_normalized, approval_no, total, vat, taxable_supply, exempt,
-                image_hash, image_file, duplicate_state, duplicate_of
+                image_hash, image_file, duplicate_state, duplicate_of,
+                duplicate_resolution, duplicate_resolved_at
          FROM receipts ORDER BY created_at ASC, id ASC`,
       )
       .all() as DbRow[]
@@ -247,9 +256,22 @@ export class SqliteStore {
           imageHash,
         }
         const currentState = String(row.duplicate_state ?? 'none')
-        let nextState = currentState === 'suspect' ? 'suspect' : 'none'
+        const resolution =
+          row.duplicate_resolution === 'distinct' || row.duplicate_resolution === 'duplicate'
+            ? row.duplicate_resolution
+            : null
+        let nextState: 'none' | 'suspect'
         let nextDuplicateOf = row.duplicate_of === null || row.duplicate_of === undefined ? null : String(row.duplicate_of)
-        if (nextState === 'none') {
+        if (resolution === 'distinct') {
+          // A persisted administrator decision must survive restarts/backfills.
+          nextState = 'none'
+          nextDuplicateOf = null
+        } else if (resolution === 'duplicate') {
+          nextState = 'suspect'
+        } else if (currentState === 'suspect') {
+          nextState = 'suspect'
+        } else {
+          nextState = 'none'
           const judgment = judgeReceiptDuplicate(candidate, imageHash, prior)
           if (judgment.state !== 'none') {
             nextState = 'suspect'
@@ -529,7 +551,8 @@ export class SqliteStore {
           merchant_name = ?, business_no = ?, business_no_normalized = ?, paid_on = ?, approval_no = ?,
           total = ?, taxable_supply = ?, exempt = ?, vat = ?, expense_amount = ?,
           purpose_account = ?, purpose_sub_account = ?, project_id = ?,
-          companions_json = ?, total_companions = ?, duplicate_state = ?, duplicate_of = ?, updated_at = ?
+          companions_json = ?, total_companions = ?, duplicate_state = ?, duplicate_of = ?,
+          duplicate_resolution = NULL, duplicate_resolved_at = NULL, updated_at = ?
          WHERE id = ?`,
       )
       .run(
@@ -573,18 +596,61 @@ export class SqliteStore {
    * Administrator decision for a suspect duplicate:
    * - 'distinct': explicit confirmation that this is a separate transaction -> eligible for settlement again.
    * - 'duplicate': confirmed duplicate -> stays excluded (the caller may delete it explicitly).
+   * The current workflow version is checked under the write lock. A row that is a strong duplicate
+   * of another existing receipt cannot be released as 'distinct'.
    */
-  resolveDuplicateSuspect(id: string, resolution: 'distinct' | 'duplicate'): StoredReceipt | null {
-    const current = this.getReceipt(id)
-    if (!current) return null
-    if (current.duplicateState === 'suspect') {
-      if (resolution === 'distinct') {
-        this.db.prepare("UPDATE receipts SET duplicate_state = 'none', duplicate_of = NULL WHERE id = ?").run(id)
-      } else {
-        this.db.prepare('UPDATE receipts SET duplicate_of = NULL WHERE id = ?').run(id)
-      }
+  resolveDuplicateSuspect(
+    id: string,
+    resolution: ReceiptDuplicateResolution,
+    version?: number,
+  ): StoredReceipt | null {
+    if (resolution !== 'distinct' && resolution !== 'duplicate') {
+      throw new ValidationError(422, 'INVALID_DUPLICATE_RESOLUTION', '중복 처리 방식이 올바르지 않습니다.')
     }
-    return this.getReceipt(id)
+    if (version !== undefined && (typeof version !== 'number' || !Number.isSafeInteger(version) || version < 1)) {
+      throw new ValidationError(422, 'INVALID_RECEIPT_VERSION', '검토 중인 영수증의 버전이 필요합니다.')
+    }
+    this.db.exec('BEGIN IMMEDIATE')
+    try {
+      const current = this.getReceipt(id)
+      if (!current) {
+        this.db.exec('COMMIT')
+        return null
+      }
+      if (version !== undefined && current.workflow.version !== version) {
+        throw new ValidationError(409, 'STALE_RECEIPT', '다른 화면에서 내역이 변경됐습니다. 다시 조회해 주세요.')
+      }
+      if (current.duplicateState !== 'suspect') {
+        throw new ValidationError(409, 'NOT_DUPLICATE_SUSPECT', '중복 의심 상태인 영수증만 확인할 수 있습니다.')
+      }
+      if (current.duplicateResolution !== null) {
+        throw new ValidationError(409, 'DUPLICATE_ALREADY_RESOLVED', '이미 중복 여부를 확인한 영수증입니다.')
+      }
+      const now = new Date().toISOString()
+      if (resolution === 'distinct') {
+        const judgment = this.judgeDuplicate(current, this.receiptImageHash(id), id)
+        this.rejectStrongDuplicate(judgment)
+        this.db
+          .prepare(
+            `UPDATE receipts SET duplicate_state = 'none', duplicate_of = NULL,
+              duplicate_resolution = 'distinct', duplicate_resolved_at = ?, updated_at = ? WHERE id = ?`,
+          )
+          .run(now, now, id)
+      } else {
+        this.db
+          .prepare(
+            `UPDATE receipts SET duplicate_state = 'suspect',
+              duplicate_resolution = 'duplicate', duplicate_resolved_at = ?, updated_at = ? WHERE id = ?`,
+          )
+          .run(now, now, id)
+      }
+      const updated = this.getReceipt(id)
+      this.db.exec('COMMIT')
+      return updated
+    } catch (error) {
+      this.db.exec('ROLLBACK')
+      throw error
+    }
   }
 
   importErp(rows: ErpVoucherDraft[]): number {
@@ -682,7 +748,15 @@ export class SqliteStore {
             },
       duplicateState: row.duplicate_state === 'suspect' ? 'suspect' : 'none',
       duplicateOf: row.duplicate_of === null || row.duplicate_of === undefined ? null : String(row.duplicate_of),
-      settlementEligible: row.duplicate_state !== 'suspect',
+      duplicateResolution:
+        row.duplicate_resolution === 'distinct' || row.duplicate_resolution === 'duplicate'
+          ? row.duplicate_resolution
+          : null,
+      duplicateResolvedAt:
+        row.duplicate_resolved_at === null || row.duplicate_resolved_at === undefined
+          ? null
+          : String(row.duplicate_resolved_at),
+      settlementEligible: row.duplicate_state !== 'suspect' && row.duplicate_resolution !== 'duplicate',
       createdAt: String(row.created_at),
       updatedAt: String(row.updated_at),
       workflow: {
