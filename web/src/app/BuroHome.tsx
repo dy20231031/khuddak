@@ -47,7 +47,8 @@ function series(rows:Receipt[],month:string,range:number){
 // on the signed-out example. Signed-in paths use the current employee's rows.
 export function BuroHome(props:HomeProps){
   const guest=props.guest
-  const rows=guest?[]:props.rows
+  const rows=guest?[]:props.rows.filter(r=>r.duplicateState!=='suspect')
+  const excluded=guest?0:props.rows.length-rows.length
   const pending=guest?[]:props.pending
   const loading=!guest&&props.loading
   const month=guest?'':props.month
@@ -72,7 +73,7 @@ export function BuroHome(props:HomeProps){
     {label:'전표 대조',aria:'전표 대조와 검수',value:'관리자',icon:'account_balance',action:()=>props.enter('admin')}
   ]:[
     {label:'확인할 영수증',aria:'확인할 영수증',value:loading?'…':pending.length+'건',icon:'receipt_long',action:()=>props.history('확인할 영수증')},
-    {label:'전체 내역',aria:'전체 내역 보기',value:loading?'…':rows.length+'건',icon:'account_balance_wallet',action:history}
+    {label:'전체 내역',aria:'전체 내역 보기',value:loading?'…':(rows.length+excluded)+'건',icon:'account_balance_wallet',action:history}
   ]
   const returned=pending.find(r=>r.workflow?.state==='returned')
   const info=guest?{title:'어떤 업무를 시작할까요?',detail:'사원은 영수증을 등록하고 관리자는 전표와 대조합니다.',action:'이용 안내',click:()=>open('help')}
@@ -118,6 +119,7 @@ export function BuroHome(props:HomeProps){
 <span aria-hidden="true" className="material-symbols-outlined text-[16px]">north_east</span>
 <span className="font-label-muted font-medium">{hidden?'••••••':loading?'…':'비용처리액 '+won(expense)}</span>
 {missing&&!hidden&&!loading&&<small className="summary-unknown">미확인 제외 · 결제 {rows.filter(r=>r.total==null).length}건 · 비용 {rows.filter(r=>r.expenseAmount==null).length}건</small>}
+{!!excluded&&!hidden&&!loading&&<small className="summary-unknown">중복 검토 {excluded}건 합계 제외</small>}
 </div>
 </section>
 

@@ -108,6 +108,28 @@ try{
   const result=await admin.request.get(host+'/api/receipts?month='+month)
   const {items}=await result.json()
   assert.deepEqual(items.map(r=>[r.total,r.expenseAmount,r.workflow.state]),[[16000,15000,'approved']])
+  const possible=await pc.request.post(host+'/api/receipts',{data:{
+    employeeNo:'1001',paidOn:month+'-09',merchantName:'판정검사',businessNo:'000-00-00000',
+    approvalNo:'00004001',total:16000,taxableSupply:10000,exempt:5000,vat:1000,
+    purposeAccount:'SYN-EXP-01',purposeSubAccount:'SYN-EXP-01-01',projectId:'SYN-PRJ-001'}})
+  assert.equal(possible.status(),201)
+  assert.equal((await possible.json()).receipt.duplicateState,'suspect')
+  await click(admin,'월별 집계')
+  await admin.getByText(/중복 검토 1건을 합계에서 제외/).waitFor()
+  await admin.locator('.monthly .metrics').getByText('16,000원',{exact:true}).waitFor()
+  await click(admin,'엔서 열기')
+  await click(admin,'이번 달 전체 사용 금액은?')
+  const answer=admin.locator('.enswer-msg-assistant .enswer-bubble').last()
+  await answer.filter({hasText:'16,000원'}).waitFor()
+  assert.ok(!(await answer.innerText()).includes('32,000원'))
+  await click(admin,'닫기')
+  await click(admin,'사원 제출함')
+  await admin.locator('.queue-items .kd-row').filter({hasText:'판정검사'}).click()
+  assert.ok(await button(admin,'영수증 승인').isDisabled())
+  admin.once('dialog',d=>d.accept())
+  await click(admin,'중복 확정')
+  await admin.getByText('중복 확정으로 정산에서 제외했습니다.').waitFor()
+  await shot(admin,'suspect')
   assert.deepEqual(events,[])
   console.log('PASS PC·360·390 · 6,000원 경고와 승인 잠금 · 보완·재제출·승인 · 다른 달 비교 · 타인 비노출 · 16,000원 1건',((performance.now()-start)/1000).toFixed(2)+'s')
 }finally{

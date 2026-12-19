@@ -91,7 +91,8 @@ export function EmployeeApp({user,settings,logout}:{user:Employee;settings:Setti
   const versionHeaders:Record<string,string>=version?{'X-Receipt-Version':String(version)}:{}
   const pending=rows.filter(needsCheck).sort(returnedFirst)
   const requests=pending.filter(r=>r.workflow?.state==='returned').length
-  const payment=monthlySum(rows,'total'),expense=monthlySum(rows,'expenseAmount')
+  const counted=rows.filter(r=>r.duplicateState!=='suspect')
+  const payment=monthlySum(counted,'total'),expense=monthlySum(counted,'expenseAmount')
   const placeholder=loading?'…':loadError?'—':''
   const selectedAccount=accounts.find(a=>a.account===draft.purposeAccount)
   const available=people.filter(p=>p.employeeNo!==user.employeeNo&&!draft.companions.some(c=>c.type==='internal'&&c.employeeNo===p.employeeNo)&&
@@ -405,6 +406,7 @@ export function EmployeeApp({user,settings,logout}:{user:Employee;settings:Setti
       </section>
       <section className="panel block">
         <div className="section-title"><h2>월별 사용 내역</h2><Exports month={month}/></div>
+        {rows.length>counted.length&&<p className="review-partial">중복 검토 {rows.length-counted.length}건은 결제·비용 합계에서 제외했습니다.</p>}
         <div className="employee-filters">
           <input aria-label="내역 검색" type="search" placeholder="거래처, 승인번호, 결제일, 보완 사유" value={query} onChange={e=>search(e.target.value)}/>
           <select aria-label="내역 상태" value={filter} onChange={e=>filterBy(e.target.value as Filter)}>
