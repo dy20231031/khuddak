@@ -28,6 +28,7 @@ import {
   type GroupStat,
 } from './analysis.ts'
 import {
+  clarifyConditions,
   currentKstMonth,
   detectGroupBy,
   detectIntent,
@@ -37,6 +38,7 @@ import {
   MAX_QUESTION_LENGTH,
   normalizeScope,
   parsePeriod,
+  resolvePeriod,
   residualText,
   sanitizeContext,
   shiftMonth,
@@ -1272,11 +1274,11 @@ export async function askEnswer(input: EnswerAskInput): Promise<EnswerReply> {
   if (typeof rawQuestion !== 'string') {
     return clarifyReply('invalid', '질문을 이해하지 못했어요. 궁금한 내용을 문장으로 입력해 주세요.', suggestions)
   }
-  const question = rawQuestion.normalize('NFKC').replace(/\s+/g, ' ').trim()
-  if (!question) {
+  const normalized = rawQuestion.normalize('NFKC').replace(/\s+/g, ' ').trim()
+  if (!normalized) {
     return clarifyReply('invalid', '질문을 입력해 주세요. 예: 이번 달 내 총 사용 금액은?', suggestions)
   }
-  if (question.length > MAX_QUESTION_LENGTH) {
+  if (normalized.length > MAX_QUESTION_LENGTH) {
     return clarifyReply('invalid', '질문이 너무 길어요. 500자 이내로 간단히 다시 물어봐 주세요.', suggestions)
   }
   const data = input.data
@@ -1284,6 +1286,10 @@ export async function askEnswer(input: EnswerAskInput): Promise<EnswerReply> {
     return errorReply('error', DATA_ERROR_ANSWER, suggestions)
   }
   const currentMonth = currentKstMonth(input.now)
+  const question = resolvePeriod(normalized, currentMonth)
+  if (!question) {
+    return clarifyReply('clarify', '조회할 연도와 월을 정확히 알려주세요. 두 달을 대조하려면 비교라고 적어 주세요.', suggestions)
+  }
   const employees = safeEmployees(data)
   const projects = safeProjects(data)
 
@@ -1314,7 +1320,10 @@ export async function askEnswer(input: EnswerAskInput): Promise<EnswerReply> {
   const questionFilters = extractQuestionFilters(question, scope, employees, projects)
   const context = sanitizeContext(input.context)
   const residual = residualText(question, { employees, projects, currentMonth })
-  const canInherit = context !== null && residual.length === 0
+  const clarification = clarifyConditions(question, residual, scope, employees, projects, detected?.intent)
+  if (clarification) return clarifyReply('clarify', clarification, suggestions)
+  const allGroups = !!questionGroup && /^(전체|전사)$/.test(residual)
+  const canInherit = context !== null && (residual.length === 0 || allGroups)
 
   let plan: Plan | null = null
   if (detected && (!context || !canInherit)) {
@@ -1335,8 +1344,11 @@ export async function askEnswer(input: EnswerAskInput): Promise<EnswerReply> {
       ),
     }
   } else if (context && canInherit) {
-    const groupBy: EnswerGroupBy = questionGroup ?? context.groupBy ?? 'none'
-    let intent = context.intent
+    // A new amount request must not reuse a workflow subset or the reconciliation summary.
+    const newSummary = detected?.intent === 'monthly_summary' &&
+      (context.intent === 'pending_receipts' || context.intent === 'erp_status')
+    const groupBy: EnswerGroupBy = questionGroup ?? (newSummary ? 'none' : context.groupBy) ?? 'none'
+    let intent = newSummary ? 'monthly_summary' : context.intent
     if (questionGroup) intent = groupToBreakdownIntent(questionGroup)
     let month = context.month
     let compareMonth = context.compareMonth
@@ -1357,9 +1369,11 @@ export async function askEnswer(input: EnswerAskInput): Promise<EnswerReply> {
       else if (groupBy === 'employee') intent = 'employee_breakdown'
       else intent = compareMonth ? 'month_compare' : 'monthly_summary'
     }
-    const projectId = questionFilters.projectId ?? context.projectId
-    const department = scope.role === 'admin' ? questionFilters.department ?? context.department : undefined
-    const employeeNo = scope.role === 'admin' ? questionFilters.employeeNo ?? context.employeeNo : scope.employeeNo
+    const projectId = questionFilters.projectId ?? (allGroups ? undefined : context.projectId)
+    // A newly named employee or team replaces the prior subject. A month-only follow-up keeps it.
+    const keepSubject = !allGroups && !questionFilters.employeeNo && !questionFilters.department
+    const department = scope.role === 'admin' ? (keepSubject ? context.department : questionFilters.department) : undefined
+    const employeeNo = scope.role === 'admin' ? (keepSubject ? context.employeeNo : questionFilters.employeeNo) : scope.employeeNo
     plan = {
       intent,
       groupBy,
