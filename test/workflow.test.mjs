@@ -23,6 +23,39 @@ const approve = version => post({ action: 'approve', version })
 
 
 const payable = draft
+
+test('중복 의심 판정은 관리자가 한 번만 기록하고 재시작 후에도 정산 여부를 유지한다', async t => {
+  const {login,restart} = await fixture(t)
+  const pc = await login('1001'), finance = await login(), other = await login('A-2002')
+  const first = await receipt(await pc('/receipts',post(draft)),201)
+  for (const [i,resolution] of ['distinct','duplicate'].entries()) {
+    const saved = await receipt(await pc('/receipts',post({...draft,paidOn:'2026-11-'+(17+i)})),201)
+    const path='/receipts/'+saved.id, endpoint=path+'/duplicate-resolution'
+    assert.equal(saved.duplicateState,'suspect')
+    assert.equal(saved.duplicateOf,first.id)
+    assert.equal(saved.settlementEligible,false)
+    await expectError(await finance(path+'/decision',approve(1)),422,'DUPLICATE_REVIEW_REQUIRED')
+    for (const employee of [pc,other]) await expectError(await employee(endpoint,post({resolution,version:1})),403,'ADMIN')
+    await expectError(await finance(endpoint,post({resolution,version:2})),409,'STALE_RECEIPT')
+    await expectError(await finance(endpoint,post({resolution,version:1,employeeNo:'1001'})),422,'INVALID_RESOLUTION')
+    const votes = await Promise.all([finance(endpoint,post({resolution,version:1})),finance(endpoint,post({resolution,version:1}))])
+    assert.deepEqual(votes.map(r=>r.status).sort(),[200,409])
+    const reviewed = await receipt(votes.find(r=>r.status===200))
+    assert.equal(reviewed.duplicateResolution,resolution)
+    assert.ok(reviewed.duplicateResolvedAt)
+    if (resolution==='distinct') {
+      const accepted=await receipt(await finance(path+'/decision',approve(reviewed.workflow.version)))
+      assert.equal(accepted.workflow.state,'approved')
+    } else {
+      await expectError(await finance(path+'/decision',approve(reviewed.workflow.version)),422,'DUPLICATE_REVIEW_REQUIRED')
+    }
+  }
+  await restart()
+  const after=await login()
+  const report=await (await after('/receipts?month=2026-11')).json()
+  assert.deepEqual(report.items.map(r=>[r.duplicateResolution,r.workflow.state,r.settlementEligible]).sort(),
+    [['distinct','approved',true],['duplicate','submitted',false]])
+})
 for (const [title, patch, detail] of [
   ['구성 과다', { taxableSupply: 16000 }, '6,000원'],
   ['구성 부족', { taxableSupply: 9999 }, '-1원'],

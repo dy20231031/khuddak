@@ -170,6 +170,7 @@ try{
   assert.equal(follow.intent,first.intent)
   assert.equal(calls.at(-1).conversation,key)
   assert.match(await chat(a).innerText(),/4,507원/)
+  await chat(a).locator('.enswer-table-section summary').last().click()
   await chat(a).getByRole('table').last().waitFor()
   await a.setViewportSize({width:360,height:740})
   await layout(a)
@@ -207,6 +208,7 @@ try{
   assert.match((await ask(admin,scenarios.admin[0])).answer,/99,999원/)
   const project=await ask(admin,scenarios.admin[1])
   assert.ok(project.cards?.length&&project.tables?.length)
+  await chat(admin).locator('.enswer-table-section summary').last().click()
   await chat(admin).getByRole('table').last().waitFor()
   await snapshot(admin,'project')
   const q='현재 ERP 대조에서 불일치는 몇 건인가요?'
