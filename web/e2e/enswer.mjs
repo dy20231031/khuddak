@@ -70,7 +70,7 @@ async function login(p,id){
   if(id)await p.getByLabel('사번',{exact:true}).fill(id)
   await p.locator('input[type=password]').fill(id?codes.employees[id]:codes.admin)
   await click(p,'로그인')
-  await btn(p,'로그아웃').waitFor()
+  await btn(p,id?'업무 메뉴':'로그아웃').waitFor()
 }
 async function open(p,role){
   assert.equal(await p.locator('.appbar [aria-controls="enswer-window"]').count(),0)
@@ -190,6 +190,7 @@ try{
   await click(chat(a),'닫기')
   failed=false
   assert.equal(await a.getByLabel('거래처',{exact:true}).inputValue(),'작성 중인 합성 입력')
+  await click(a,'업무 메뉴')
   await click(a,'로그아웃')
   await login(a,'A-2002')
   await open(a,'employee')

@@ -41,7 +41,8 @@ async function fixture(){
   async function add(employeeNo,merchantName,paidOn,approvalNo,total,vat,action){
     employees[employeeNo]??=await session(employeeNo)
     const input={employeeNo,merchantName,paidOn,approvalNo,total,vat,businessNo:'123-45-67890',
-      taxableSupply:total===null||vat===null?null:total-vat,exempt:total===null?null:0,companions:[]}
+      taxableSupply:total===null||vat===null?null:total-vat,exempt:total===null?null:0,companions:[],
+      purposeAccount:'SYN-EXP-01',purposeSubAccount:'SYN-EXP-01-01',projectId:'SYN-PRJ-001'}
     const {receipt}=await (await post('/receipts',input,employees[employeeNo])).json()
     if(action)await post('/receipts/'+receipt.id+'/decision',
       {action,version:receipt.workflow.version,...(action==='return'?{reason:'합성 사유'}:{})},admin)

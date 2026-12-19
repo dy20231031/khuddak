@@ -6,3 +6,5 @@
 .duplicate-compare .link,.settlement-error .link{width:fit-content;text-align:left}
 .settlement-error p,.review-partial p{margin:0}
 .duplicate-compare strong{font-variant-numeric:tabular-nums}
+.summary-unknown{display:block;margin-top:4px;color:#704318;font-size:12px}
+@media(min-width:761px){.employee-month .wide-table{display:block;min-width:0;max-width:100%}}

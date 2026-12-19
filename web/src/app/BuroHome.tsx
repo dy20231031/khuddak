@@ -116,7 +116,8 @@ export function BuroHome(props:HomeProps){
 <h1 className="text-[44px] font-[600] tracking-tight leading-none text-on-surface mb-2">{hidden?'••••••':loading?'…':won(total)}</h1>
 <div className="flex items-center gap-1 text-[#0000FF]">
 <span aria-hidden="true" className="material-symbols-outlined text-[16px]">north_east</span>
-<span className="font-label-muted font-medium">{hidden?'••••••':loading?'…':'비용처리액 '+won(expense)}{missing&&!hidden?' · 미확인 제외':''}</span>
+<span className="font-label-muted font-medium">{hidden?'••••••':loading?'…':'비용처리액 '+won(expense)}</span>
+{missing&&!hidden&&!loading&&<small className="summary-unknown">미확인 제외 · 결제 {rows.filter(r=>r.total==null).length}건 · 비용 {rows.filter(r=>r.expenseAmount==null).length}건</small>}
 </div>
 </section>
 

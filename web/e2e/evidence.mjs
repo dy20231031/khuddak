@@ -114,7 +114,7 @@ try{
   console.log('PASS 부가세 1원 차액 유지·오권장 보류·숫자 확대·원본 확인 및 보완 이력')
 
   await page.setViewportSize({width:360,height:800})
-  await page.locator('.queue-item').filter({hasText:samples[1].merchantName}).click()
+  await page.locator('.queue-items .kd-row').filter({hasText:samples[1].merchantName}).click()
   await see('현재 ERP 과세 공급가액 7,464원')
   await see('과세 공급가액 권장값 7,364원')
   await see('+100원')

@@ -154,7 +154,7 @@ try{
   const after=await signIn()
   assert.equal(new Set([...before,...after]).size,8)
   await isolated()
-  await click(pc,'보완')
+  await click(pc,'보완 요청 보기')
   await see(pc,'관리자 보완 요청 · '+note)
   assert.deepEqual(await photo(pc,'영수증 원본'),original)
   await click(pc,'사용 정보 입력')

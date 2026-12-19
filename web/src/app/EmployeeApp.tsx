@@ -381,7 +381,7 @@ export function EmployeeApp({user,settings,logout}:{user:Employee;settings:Setti
           if(focus)requestAnimationFrame(()=>document.querySelector<HTMLInputElement>('.list-tools input')?.focus())
         }}/>
     </>}
-    {(!mobile||stage==='history')&&<div className="ledger">
+    {(!mobile||stage==='history')&&<div className="ledger employee-month">
       {stage==='history'&&<button className="link home-link" onClick={()=>go('home')}><Icon name="back"/>홈으로</button>}
       <div className="headline">
         {stage==='history'?<h1>내 영수증</h1>:<h2>{user.name} · {user.department}</h2>}
@@ -410,7 +410,7 @@ export function EmployeeApp({user,settings,logout}:{user:Employee;settings:Setti
           <select aria-label="내역 상태" value={filter} onChange={e=>filterBy(e.target.value as Filter)}>
             {Object.entries(filters).map(([value,label])=><option key={value} value={value}>{label}</option>)}
           </select>
-          <button className="link" onClick={()=>{setError('');reload(i=>i+1)}}><Icon name="reset"/>다시 조회</button></div>
+          {stage==='home'&&<button className="link" onClick={()=>{setError('');reload(i=>i+1)}}><Icon name="reset"/>다시 조회</button>}</div>
         {!placeholder&&filtered&&<div className="employee-scope">
           <p role="status">목록 {list.length}건 · 월 합계와 엑셀은 전체 {rows.length}건 기준입니다.</p>
           <button className="link" onClick={clearFilters}>필터 초기화</button></div>}
@@ -418,12 +418,12 @@ export function EmployeeApp({user,settings,logout}:{user:Employee;settings:Setti
           <Icon name="empty" size={40}/><b>{rows.length?'검색 결과가 없습니다.':'이달에 등록된 영수증이 없습니다.'}</b>
           {!rows.length&&<button className="btn" onClick={start}><Icon name="camera"/>촬영 또는 파일 첨부</button>}</div>:<>
           {!mobile&&stage==='history'&&<div className="wide-table"><table><thead><tr><th>결제일</th><th>거래처</th><th>승인번호</th><th className="num">총액</th><th className="num">부가세</th><th className="num">비용처리 금액</th><th>사용 목적</th><th>프로젝트</th><th>상태</th><th>상세</th></tr></thead>
-            <tbody>{list.map(r=><tr key={r.id}><td>{r.paidOn?.replaceAll('-','.')}</td><td><button className="link" onClick={()=>select(r.id)}>{r.merchantName}</button>{r.workflow?.state==='returned'&&<small className="return-reason">{r.workflow.reason}</small>}</td><td>{r.approvalNo??'미확인'}</td>
+            <tbody>{list.map(r=><tr key={r.id}><td>{r.paidOn?.replaceAll('-','.')}</td><td><button className="link" onClick={()=>select(r.id)}>{r.merchantName}</button>{r.workflow?.state==='returned'&&<small className="return-reason">보완 사유 · {r.workflow.reason}</small>}</td><td>{r.approvalNo??'미확인'}</td>
               <td className="num">{won(r.total)}</td><td className="num">{won(r.vat)}</td><td className="num">{won(r.expenseAmount)}</td><td>{accounts.find(a=>a.account===r.purposeAccount)?.name??r.purposeAccount??'—'}</td>
               <td>{projects.find(p=>p.id===r.projectId)?.name??r.projectId??'—'}</td><td><Flag value={card(r).status}/></td>
               <td><button className="link" onClick={()=>select(r.id)}>{r.workflow?.state==='approved'?'보기':r.workflow?.state==='returned'?'보완':'수정'}</button></td></tr>)}</tbody></table></div>}
           {(mobile||stage==='home')&&<div className="buro open-list">
-            {list.map(r=><OpenRow key={r.id} aria={mobile?undefined:r.merchantName} title={r.merchantName} subtitle={(r.workflow?.state==='returned'&&r.workflow.reason)||r.paidOn?.replaceAll('-','.')||'—'}
+            {list.map(r=><OpenRow key={r.id} aria={mobile?undefined:r.merchantName} title={r.merchantName} subtitle={r.workflow?.state==='returned'?'보완 사유 · '+r.workflow.reason:r.paidOn?.replaceAll('-','.')||'—'}
               value={won(r.total)} status={card(r).status} icon="receipt_long" action={()=>select(r.id)}
               tone={r.workflow?.state==='approved'?2:needsCheck(r)?0:1}/>)}
           </div>}
