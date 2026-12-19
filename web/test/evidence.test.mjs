@@ -80,6 +80,13 @@ test('동일한 금액도 관리자가 원본을 확인한 대조와 자동 판�
   assert.notEqual(await fingerprint(auto),await fingerprint(human))
 })
 
+test('합성 샘플 생성 단계의 OCR 전 입력도 과세 +100원 검산을 유지한다',()=>{
+  const {source,fingerprint,location,voucherNo,...merchant}=base
+  const value={...merchant,total:16000,vat:1000,exempt:5000,taxableSupply:10000}
+  assert.deepEqual(compare(value,15000,1000,10100).recommendations.map(r=>[r.key,r.delta]),[['taxableSupply',100]])
+  held(compare({...value,source,fingerprint},15000,1000,10100))
+})
+
 test('면세액을 추정하지 않고 유일한 거래와 원본 세 금액이 뒷받침하는 과세 항목만 권장한다',()=>{
   const snippets={total:'total crop',taxableSupply:'supply crop',vat:'vat crop'}
   const scan={...base,merchantName:'합성지점',businessNo:null,total:8200,taxableSupply:7364,exempt:null,vat:736,snippets}
