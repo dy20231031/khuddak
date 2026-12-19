@@ -152,6 +152,19 @@ ERP에서 내려받은 47열 전표 원장을 읽어 **저장하지 않고** 구
 47개 문서화된 열에는 승인번호가 없습니다. 따라서 `candidate.approvalNo`는 항상 `null`이고 `blockers`에 `APPROVAL_NO_NOT_MAPPED`가 남습니다. 면세액도 원장에 별도 열이 없어 `candidate.exempt`는 `null`이며, 계산 가능한 잔액은 `derived.exemptResidual`로만 참고 제공합니다. 잔액이 음수면 0으로 보정하지 않고 `TAX_SPLIT_EXCEEDS_TOTAL` 경고를 냅니다.
 
 같은 전표에 부가세대급금 행이 여러 개면 합산하되 `MULTIPLE_VAT_ROWS_AGGREGATED`로 표시합니다. 이 미리보기 결과는 아직 개발2 `review.ts`의 입력이나 `/api/erp/import`에 자동 연결하지 않았으며, 실제 ERP 원본 파일로도 검증하지 않았습니다. 승인번호·면세액의 실제 원천과 거래별 연결 규칙을 개발2와 확정한 뒤 별도 가져오기 단계를 추가해야 합니다.
+
+## 모바일 26열 출력 초안
+
+`GET /api/exports/receipts-mobile-draft.xlsx?month=YYYY-MM&employeeNo=&department=`는 기존 월·사원·부서 필터와 같은 영수증으로 모바일 입력 양식 26열(A~Z)을 만듭니다. 기존 `/api/exports/receipts.xlsx`정규 열 출력은 바꾸지 않았습니다.
+
+- 첫 시트 `모바일입력_초안`: A~Z 헤더와 승인된 매핑의 값만 기록합니다.
+- 둘째 시트 `매핑상태`: 열별로 확정·대기 상태, 현재 출력, 검토 후보와 결정이 필요한 사항을 적습니다.
+- 응답 헤더 `X-Mobile-Mapping-Version`, `X-Mobile-Mapped-Columns`, `X-Mobile-Pending-Columns`로 초안 버전과 진행 수를 알립니다.
+
+현재 확정한 매핑은 5/26열입니다. A 승인일=`paidOn`, D 승인번호=`approvalNo`(문자열·앞자리 0 보존), G 가맹점명=`merchantName`, H 가맹점 사업자번호=`businessNo`(원래 표기), K 부가세=`vat`(실제 0과 미인식 빈칸 구분)입니다.
+
+나머지 21열은 합의 전까지 **빈칸으로 두고 추정하지 않습니다.** 특히 P 합계금액·Q 공급가액은 기준서 3절에 따라 실제 양식과 대조해야 하고, J 승인금액, R 비용계정, S 비용구분, T~W 관리항목과 프로젝트·동반 인원 위치, X~Z 카드사용자·부서·코스트센터는 개발2·재무의 결정이 필요합니다. 이 파일은 최종 ERP 업로드 양식이 아닌 매핑 검토용 초안이며, 확정 열만으로 실제 ERP 업로드가 가능하다고 주장하지 않습니다.
+
 ## 검증과 남은 작업
 
 현재 자동 검사는 단위 규칙과 실제 HTTP 왕복, 이미지 바이트, SQLite 저장, ERP 원자적 입력, XLSX openpyxl 재열기를 포함합니다.
