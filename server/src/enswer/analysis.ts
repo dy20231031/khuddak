@@ -1,4 +1,9 @@
 import { normalizeEmployeeNo } from '../normalize.ts'
+import {
+  isSettlementEligibleReceipt as isSharedSettlementEligible,
+  isSettledReceipt as isSharedSettled,
+  matchesSettlementStatus,
+} from '../settlement-scope.ts'
 import type {
   EnswerDataAccess,
   EnswerEmployee,
@@ -115,86 +120,6 @@ export type QueryFilters = {
   settlementOnly?: boolean | null
 }
 
-type EnswerStatusGroup =
-  | 'settled'
-  | 'submitted'
-  | 'returned'
-  | 'duplicate_suspect'
-  | 'duplicate_confirmed'
-  | 'ineligible'
-
-function isSettlementEligibleReceipt(receipt: EnswerReceipt): boolean {
-  if (receipt.settlementEligible === false) return false
-  if (receipt.duplicateState === 'suspect') return false
-  if (receipt.duplicateResolution === 'duplicate') return false
-  return true
-}
-
-function isSettledReceipt(receipt: EnswerReceipt): boolean {
-  return isSettlementEligibleReceipt(receipt) && receipt.workflow?.state === 'approved'
-}
-
-function classifyReceiptStatus(receipt: EnswerReceipt): EnswerStatusGroup {
-  if (receipt.duplicateResolution === 'duplicate') return 'duplicate_confirmed'
-  if (receipt.duplicateState === 'suspect') return 'duplicate_suspect'
-  if (!isSettlementEligibleReceipt(receipt)) return 'ineligible'
-  if (receipt.workflow?.state === 'approved') return 'settled'
-  if (receipt.workflow?.state === 'returned') return 'returned'
-  return 'submitted'
-}
-
-function parseStatusTokens(raw: string | null | undefined): string[] {
-  if (!raw) return []
-  const tokens: string[] = []
-  const seen = new Set<string>()
-  for (const part of raw.split(',')) {
-    const token = part.trim().toLowerCase()
-    if (!token || seen.has(token)) continue
-    seen.add(token)
-    tokens.push(token)
-  }
-  return tokens
-}
-
-function matchesStatusTokens(receipt: EnswerReceipt, tokens: string[]): boolean {
-  if (tokens.length === 0) return true
-  const group = classifyReceiptStatus(receipt)
-  for (const token of tokens) {
-    switch (token) {
-      case 'all':
-        return true
-      case 'approved':
-        if (receipt.workflow?.state === 'approved' && isSettlementEligibleReceipt(receipt)) return true
-        break
-      case 'submitted':
-      case 'pending':
-        if (group === 'submitted') return true
-        break
-      case 'returned':
-        if (group === 'returned') return true
-        break
-      case 'settled':
-        if (group === 'settled') return true
-        break
-      case 'unsettled':
-        if (!isSettledReceipt(receipt)) return true
-        break
-      case 'suspect':
-        if (group === 'duplicate_suspect') return true
-        break
-      case 'confirmed':
-        if (group === 'duplicate_confirmed') return true
-        break
-      case 'duplicate':
-        if (group === 'duplicate_suspect' || group === 'duplicate_confirmed') return true
-        break
-      default:
-        break
-    }
-  }
-  return false
-}
-
 export function fetchReceipts(data: EnswerDataAccess, scope: EnswerScope, filters: QueryFilters): EnswerReceipt[] {
   const callFilters: EnswerFilters = {}
   if (filters.month) callFilters.month = filters.month
@@ -222,16 +147,13 @@ export function fetchReceipts(data: EnswerDataAccess, scope: EnswerScope, filter
     }
     if (filters.month && String(receipt.paidOn ?? '').slice(0, 7) !== filters.month) return false
     if (filters.projectId && (receipt.projectId ?? null) !== filters.projectId) return false
-    // An explicit status filter uses the shared settlement classification, so
-    // review tokens (suspect/confirmed/duplicate) can select the records that
-    // default ENSWER queries exclude as ineligible.
-    const statusTokens = parseStatusTokens(filters.status)
-    if (statusTokens.length > 0) {
-      if (!matchesStatusTokens(receipt, statusTokens)) return false
-    } else if (!isSettlementEligibleReceipt(receipt)) {
+    // The shared settlement standard is also used by server summary and exports.
+    if (filters.status && filters.status.trim()) {
+      if (!matchesSettlementStatus(receipt, filters.status)) return false
+    } else if (!isSharedSettlementEligible(receipt)) {
       return false
     }
-    if (filters.settlementOnly === true && !isSettledReceipt(receipt)) return false
+    if (filters.settlementOnly === true && !isSharedSettled(receipt)) return false
     return true
   })
 }
