@@ -1,6 +1,7 @@
 import { mkdirSync } from 'node:fs'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
+import { ValidationError } from './domain.ts'
 import type { Companion, ErpVoucherDraft, ReceiptDraft } from './domain.ts'
 
 export type ImageMeta = {
@@ -43,6 +44,17 @@ export type ReceiptRecord = {
 
 export type StoredImage = ImageMeta & { id: string }
 
+export type ReceiptWorkflow = {
+  state: 'submitted' | 'returned' | 'approved'
+  reason: string | null
+  version: number
+  updatedAt: string | null
+}
+export type StoredReceipt = ReceiptRecord & { workflow: ReceiptWorkflow }
+export type Decision =
+  | { action: 'return'; reason: string; version: number }
+  | { action: 'approve'; version: number }
+
 export type ReceiptFilters = {
   month: string | null
   employeeNo: string | null
@@ -68,6 +80,12 @@ export class DuplicateVoucherError extends Error {
 }
 
 type DbRow = Record<string, unknown>
+
+// Only the current decision is visible in API records. Earlier reasons remain in SQLite.
+const selectReceipt = `SELECT r.*, w.state AS workflow_state, w.reason AS workflow_reason,
+    w.version AS workflow_version, w.event_at AS workflow_updated_at
+  FROM receipts AS r JOIN receipt_workflow AS w ON w.receipt_id = r.id
+  AND w.version = (SELECT max(version) FROM receipt_workflow WHERE receipt_id = r.id)`
 
 export class SqliteStore {
   private db: DatabaseSync
@@ -133,6 +151,25 @@ export class SqliteStore {
         receipt_id TEXT NOT NULL,
         created_at TEXT NOT NULL
       );
+      CREATE TABLE IF NOT EXISTS receipt_workflow (
+        receipt_id TEXT NOT NULL REFERENCES receipts(id) ON DELETE CASCADE,
+        version INTEGER NOT NULL CHECK(version >= 1),
+        state TEXT NOT NULL CHECK(state IN ('submitted','returned','approved')),
+        reason TEXT,
+        event_at TEXT NOT NULL,
+        PRIMARY KEY(receipt_id, version),
+        CHECK(
+          (state = 'returned' AND reason IS NOT NULL AND length(trim(reason)) BETWEEN 1 AND 300)
+          OR (state <> 'returned' AND reason IS NULL)
+        )
+      );
+      CREATE TRIGGER IF NOT EXISTS submit_new_receipt AFTER INSERT ON receipts
+      BEGIN
+        INSERT INTO receipt_workflow(receipt_id,version,state,event_at)
+          VALUES(NEW.id,1,'submitted',NEW.created_at);
+      END;
+      INSERT OR IGNORE INTO receipt_workflow(receipt_id,version,state,event_at)
+        SELECT id,1,'submitted',updated_at FROM receipts;
     `)
   }
 
@@ -223,8 +260,8 @@ export class SqliteStore {
     )
   }
 
-  getReceipt(id: string): ReceiptRecord | null {
-    const row = this.db.prepare('SELECT * FROM receipts WHERE id = ?').get(id) as DbRow | undefined
+  getReceipt(id: string): StoredReceipt | null {
+    const row = this.db.prepare(selectReceipt + ' WHERE r.id = ?').get(id) as DbRow | undefined
     return row ? this.mapReceipt(row) : null
   }
 
@@ -244,7 +281,7 @@ export class SqliteStore {
     }
   }
 
-  listReceipts(filters: ReceiptFilters): ReceiptRecord[] {
+  listReceipts(filters: ReceiptFilters): StoredReceipt[] {
     const clauses: string[] = []
     const values: Array<string> = []
     if (filters.month) {
@@ -261,15 +298,66 @@ export class SqliteStore {
     }
     const where = clauses.length ? `WHERE ${clauses.join(' AND ')}` : ''
     const rows = this.db
-      .prepare(`SELECT * FROM receipts ${where} ORDER BY paid_on DESC, created_at DESC, id DESC`)
+      .prepare(`${selectReceipt} ${where} ORDER BY paid_on DESC, created_at DESC, id DESC`)
       .all(...values) as DbRow[]
     return rows.map((row) => this.mapReceipt(row))
   }
 
-  updateReceipt(id: string, draft: ReceiptDraft): ReceiptRecord | null {
-    const exists = this.db.prepare('SELECT id FROM receipts WHERE id = ?').get(id)
-    if (!exists) return null
-    const now = new Date().toISOString()
+  // Re-read the version after obtaining the write lock. No request body read occurs inside the transaction.
+  private change<T>(
+    id: string,
+    version: number | undefined,
+    owner: string | null,
+    apply: (current: StoredReceipt) => T,
+  ): T | null {
+    this.db.exec('BEGIN IMMEDIATE')
+    try {
+      const current = this.getReceipt(id)
+      let result: T | null = null
+      if (current && (owner === null || owner === current.employeeNormalized)) {
+        if (version !== undefined && current.workflow.version !== version) {
+          throw new ValidationError(409, 'STALE_RECEIPT', '다른 화면에서 내역이 변경됐습니다. 다시 조회해 주세요.')
+        }
+        result = apply(current)
+      }
+      this.db.exec('COMMIT')
+      return result
+    } catch (error) {
+      this.db.exec('ROLLBACK')
+      throw error
+    }
+  }
+
+  private recordEvent(current: StoredReceipt, state: ReceiptWorkflow['state'], reason: string | null, now: string) {
+    this.db.prepare('INSERT INTO receipt_workflow(receipt_id,version,state,reason,event_at) VALUES(?,?,?,?,?)')
+      .run(current.id, current.workflow.version + 1, state, reason, now)
+    return this.getReceipt(current.id)!
+  }
+
+  decideReceipt(id: string, decision: Decision): StoredReceipt | null {
+    return this.change(id, decision.version, null, (current) => {
+      const state = current.workflow.state
+      if (state === 'returned' || (state === 'approved' && decision.action !== 'return')) {
+        throw new ValidationError(409, 'DECISION_CONFLICT', state === 'returned'
+          ? '사원이 보완한 뒤 다시 제출해야 합니다.' : '이미 승인한 영수증입니다.')
+      }
+      const now = new Date().toISOString()
+      return decision.action === 'return'
+        ? this.recordEvent(current, 'returned', decision.reason, now)
+        : this.recordEvent(current, 'approved', null, now)
+    })
+  }
+
+  updateReceipt(id: string, draft: ReceiptDraft, version?: number, owner: string | null = null): StoredReceipt | null {
+    return this.change(id, version, owner, (current) => {
+      assertEditable(current)
+      const now = new Date().toISOString()
+      this.replaceReceipt(id, draft, now)
+      return this.recordEvent(current, 'submitted', null, now)
+    })
+  }
+
+  private replaceReceipt(id: string, draft: ReceiptDraft, now: string) {
     this.db
       .prepare(
         `UPDATE receipts SET
@@ -303,14 +391,15 @@ export class SqliteStore {
         now,
         id,
       )
-    return this.getReceipt(id)
   }
 
-  deleteReceipt(id: string): { found: boolean; imageFile: string | null } {
-    const row = this.db.prepare('SELECT image_file FROM receipts WHERE id = ?').get(id) as DbRow | undefined
-    if (!row) return { found: false, imageFile: null }
-    this.db.prepare('DELETE FROM receipts WHERE id = ?').run(id)
-    return { found: true, imageFile: row.image_file === null ? null : String(row.image_file) }
+  deleteReceipt(id: string, version?: number, owner: string | null = null): { found: boolean; imageFile: string | null } {
+    return this.change(id, version, owner, (current) => {
+      assertEditable(current)
+      const imageFile = this.getReceiptImage(id)?.fileName ?? null
+      this.db.prepare('DELETE FROM receipts WHERE id = ?').run(id)
+      return { found: true, imageFile }
+    }) ?? { found: false, imageFile: null }
   }
 
   importErp(rows: ErpVoucherDraft[]): number {
@@ -374,7 +463,7 @@ export class SqliteStore {
     this.db.close()
   }
 
-  private mapReceipt(row: DbRow): ReceiptRecord {
+  private mapReceipt(row: DbRow): StoredReceipt {
     const id = String(row.id)
     return {
       id,
@@ -408,6 +497,18 @@ export class SqliteStore {
             },
       createdAt: String(row.created_at),
       updatedAt: String(row.updated_at),
+      workflow: {
+        state: row.workflow_state as ReceiptWorkflow['state'],
+        reason: row.workflow_reason === null ? null : String(row.workflow_reason),
+        version: Number(row.workflow_version),
+        updatedAt: String(row.workflow_updated_at),
+      },
     }
+  }
+}
+
+function assertEditable(receipt: StoredReceipt) {
+  if (receipt.workflow.state === 'approved') {
+    throw new ValidationError(409, 'RECEIPT_APPROVED', '승인된 영수증입니다. 관리자에게 보완 요청을 문의하세요.')
   }
 }

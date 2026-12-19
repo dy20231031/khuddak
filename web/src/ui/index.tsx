@@ -6,7 +6,7 @@ export type EmployeeReceipt = {
   merchant: string | null
   paidOn: string | null
   total: number | null
-  status: '확인 필요' | '보완 요청' | '등록 완료'
+  status: '확인 필요' | '보완 요청' | '등록 완료' | '제출 완료' | '승인 완료'
 }
 
 const won = (n: number | null) => n === null ? '금액 미확인' : n.toLocaleString('ko-KR') + '원'
@@ -35,7 +35,7 @@ export function ReceiptCard({ receipt, onSelect }: {
     </span>
     <span className="kd-stack kd-right">
       <strong>{won(receipt.total)}</strong>
-      <span className="kd-badge" data-done={receipt.status === '등록 완료'}>{receipt.status}</span>
+      <span className="kd-badge" data-done={receipt.status === '등록 완료'||receipt.status === '승인 완료'} data-sent={receipt.status==='제출 완료'}>{receipt.status}</span>
     </span>
     <Icon name="next" />
   </button>

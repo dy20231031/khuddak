@@ -1,56 +1,112 @@
-import React, { useState } from 'react'
-import { createRoot } from 'react-dom/client'
-import { review } from '../core/review.ts'
-import samples from '../app-cases.json'
-import './preview.css'
+import {useEffect,useState,type FormEvent} from 'react'
+import {createRoot} from 'react-dom/client'
+import {api,post,reason,type Settings,type User} from './api'
+import {Alert,Brand,Icon} from './common'
+import {EmployeeApp} from './EmployeeApp'
+import {AdminApp} from './AdminApp'
+import './app.css'
 
-const labels = { total:'총 결제금액', taxableSupply:'과세 공급가액', exempt:'면세 금액', vat:'부가세' }
-const cases = samples.cases.map(c=>({...c, result:review(c)}))
-const format = new Intl.NumberFormat('ko-KR')
-const amount = (v: number | null, empty = '미인식') => v === null ? empty : format.format(v)
-const signed = (v: number | null) => v === null ? '—' : (v > 0 ? '+' : '') + format.format(v)
-const tone = (status: string) => status === '일치' ? 'ok' : status === '불일치' ? 'error' : 'warn'
-
-function App() {
-  const [selected, select] = useState('G')
-  const current = cases.find(c => c.id === selected)!
-  const r = current.result
-  const next = cases[(cases.indexOf(current)+1)%cases.length]
-  const expenseDelta = r.erpExpense !== null && r.expense !== null ? r.erpExpense-r.expense : null
-  const empty = r.voucherId ? '미인식' : '—'
-  const guidance = r.issues.includes('multiple_candidates') ? '전표가 두 건입니다. 원본을 비교해 연결할 전표를 선택해야 합니다.'
-    : r.issues.includes('no_candidate') ? '연결할 전표가 없습니다. 승인번호와 결제일자를 다시 확인하세요.'
-    : r.status==='확인 필요' ? '미인식 항목을 원본에서 확인하세요. 금액을 0원으로 처리하지 않았습니다.'
-    : r.erpGap ? '전표의 세부 합계가 총액과 ' + amount(Math.abs(r.erpGap)) + '원 차이 납니다. 원본과 대조하세요.'
-    : r.status==='일치' ? '네 가지 금액이 일치합니다. 관리자 확인 전입니다.' : '차이가 있는 항목을 원본과 대조하세요.'
-  return <main>
-    <header><h1>영수증 전표 대조</h1><span>합성 데이터 · {cases.length}건</span></header>
-    <div className="grid">
-      <select aria-label="검증 사례 선택" value={selected} onChange={event=>select(event.target.value)}>
-        {cases.map(c=><option key={c.id} value={c.id}>{c.id} · {c.description}</option>)}
-      </select>
-      <nav aria-label="검증 사례">{cases.map(c=>
-        <button key={c.id} aria-pressed={c===current} onClick={()=>select(c.id)}>
-          <b>{c.id}</b><span>{c.description}</span>
-          <small className={tone(c.result.status)}>{c.result.status}</small>
-        </button>)}</nav>
-      <section aria-live="polite">
-        <div className="heading"><h2>{current.id} · {current.description}</h2><small className={tone(r.status)}>{r.status}</small></div>
-        <p>승인번호 {current.ai.approvalNo}　·　{r.candidateIds.join(' / ') || '연결 전표 없음'}</p>
-        <table>
-          <caption>단위 원 · 차이는 전표에서 영수증 금액을 뺀 값</caption>
-          <thead><tr><th>항목</th><th>영수증</th><th>ERP 전표</th><th>차이</th></tr></thead>
-          <tbody>{r.rows.map(row=>
-            <tr key={row.field} className={row.delta !== 0 && r.voucherId ? 'diff' : ''}>
-              <th scope="row">{labels[row.field]}</th><td>{amount(row.ai)}</td><td>{amount(row.erp,empty)}</td><td>{signed(row.delta)}</td>
-            </tr>)}</tbody>
-          <tfoot><tr><th scope="row">비용처리 금액</th><td>{amount(r.expense,'미정')}</td><td>{amount(r.erpExpense,'미정')}</td><td>{signed(expenseDelta)}</td></tr></tfoot>
-        </table>
-        <p className={'notice '+tone(r.status)}>{guidance}</p>
-        <div className="next"><button onClick={()=>select(next.id)}>다음 사례 →</button></div>
-      </section>
-    </div>
-    <footer>연동 시험용 화면입니다. 실제 영수증 사진, ERP 연결 및 승인 저장은 사용하지 않습니다.</footer>
+function RoleArt({admin}:{admin:boolean}){
+  return <svg className="role-art" viewBox="0 0 184 125" aria-hidden="true">
+    {admin?<g strokeLinejoin="round" strokeLinecap="round">
+      <rect x="16" y="21" width="137" height="90" fill="#C9DDFB" stroke="#003B90" strokeWidth="2.5" rx="8"/>
+      <rect x="24" y="29" width="121" height="73" fill="#F5F8FE" rx="3"/>
+      <path fill="#003B90" d="M24 31q0-2 3-2h115q3 0 3 3v11H24z"/>
+      <path d="M33 53h102m-102 14h102M33 81h102M33 94h102M64 53v41M99 53v41" stroke="#98B4DE" strokeWidth="1.5"/>
+      <path d="M70 74h20m-20 13h12" stroke="#2C64B1" strokeWidth="4"/>
+      <path d="M9 112h151l-9 7H18Z" fill="#003B90" stroke="#003B90" strokeWidth="2.5"/>
+      <path d="M139 66l29 11v18q-4 17-29 26-25-9-29-26V77Z" fill="#E3F6F3" stroke="#116D65" strokeWidth="3"/>
+      <path d="m128 92 8 8 15-17" fill="none" stroke="#116D65" strokeWidth="5"/>
+    </g>:<g strokeLinejoin="round" strokeLinecap="round">
+      <g transform="rotate(-11 78 68)"><path d="M36 8h79v107l-10-6-10 6-10-6-10 6-10-6-10 6-10-6-9 6Z" fill="#F5F8FE" stroke="#003B90" strokeWidth="2.7"/>
+        <path d="M49 23h37m-37 10h20" stroke="#003B90" strokeWidth="5"/>
+        <path d="M49 49h52M49 61h32m11 0h9M49 73h26m17 0h9M49 85h52" stroke="#9AB7E4" strokeWidth="3"/>
+      </g>
+      <rect x="87" y="51" width="74" height="67" rx="10" fill="#C9DDFB" stroke="#003B90" strokeWidth="2.8"/>
+      <path d="M101 77V65h13m20 0h13v12m0 16v12h-13m-20 0h-13V93" fill="none" stroke="#003B90" strokeWidth="3"/>
+      <path d="M94 85h61" fill="none" stroke="#116D65" strokeWidth="4"/>
+    </g>}
+  </svg>
+}
+function Login({enter}:{enter:(u:User)=>void}){
+  const [role,choose]=useState<User['role']|null>(null)
+  const [number,setNumber]=useState('')
+  const [code,setCode]=useState('')
+  const [error,setError]=useState('')
+  const [pending,busy]=useState(false)
+  async function submit(e:FormEvent){
+    e.preventDefault()
+    if(!role||pending)return
+    setError('');busy(true)
+    try{
+      const {user}=await api<{user:User}>('/session',post({role,employeeNo:number,code}))
+      enter(user)
+    }catch(e){setError(reason(e))}finally{busy(false)}
+  }
+  return <main className="entry-page">
+    <header className="appbar"><Brand/><small>영수증 관리</small></header>
+    {!role?<section className="choose-role">
+      <h1>어떤 업무를 시작할까요?</h1>
+      <p>담당 업무를 선택하고 로그인하세요.</p>
+      <div className="choices">
+        {(['employee','admin'] as const).map(r=><button key={r} className="panel choice" onClick={()=>choose(r)}>
+          <RoleArt admin={r==='admin'}/>
+          <b>{r==='employee'?'사원':'관리자'}</b>
+          <span>{r==='employee'?'영수증을 등록하고 내 월별 사용 내역을 확인합니다.':'영수증과 ERP 전표를 대조하고 검토 결과를 관리합니다.'}</span>
+          <strong>{r==='employee'?'내 영수증':'전표 검토'}<Icon name="next"/></strong>
+        </button>)}
+      </div>
+      <small className="privacy"><Icon name="admin" size={16}/>이 기기의 로컬 인식기를 사용합니다.</small>
+    </section>:<form className="panel login block" onSubmit={submit}>
+      <button type="button" className="link back" onClick={()=>{choose(null);setCode('');setError('')}}><Icon name="back"/>업무 선택</button>
+      <h1>{role==='admin'?'관리자':'사원'} 로그인</h1>
+      {role==='employee'&&<label>사번<input name="employee" autoFocus required placeholder="사번 입력" autoComplete="username" value={number} onChange={e=>setNumber(e.target.value)}/></label>}
+      <label>{role==='employee'?'사원':'관리자'} 접근 코드<input name="code" autoFocus={role==='admin'} type="password" required autoComplete="current-password" value={code} placeholder="발급받은 코드 입력" onChange={e=>setCode(e.target.value)}/></label>
+      <Alert>{error}</Alert>
+      <button type="submit" className="btn primary" disabled={pending}>{pending?'확인 중…':'로그인'}<Icon name="next"/></button>
+      <small>시연용 사원과 프로젝트를 사용합니다. 계정별 접근 코드는 운영자에게 발급받으세요.</small>
+    </form>}
   </main>
+}
+
+function App(){
+  const [user,setUser]=useState<User|null>()
+  const [settings,configure]=useState<Settings>()
+  const [error,setError]=useState('')
+  const [tries,retry]=useState(0)
+  useEffect(()=>{
+    let live=true
+    api<{user:User|null}>('/session').then(x=>{if(live)setUser(x.user)}).catch(e=>setError(reason(e)))
+    return ()=>{live=false}
+  },[tries])
+  useEffect(()=>{
+    if(!user)return
+    let live=true
+    api<Settings>('/settings').then(x=>{if(live)configure(x)}).catch(e=>setError(reason(e)))
+    const check=()=>{void api<{user:User|null}>('/session').then(r=>{
+      if(live&&JSON.stringify(r.user)!==JSON.stringify(user)){configure(undefined);setUser(null)}
+    }).catch(()=>{})}
+    window.addEventListener('focus',check)
+    return ()=>{live=false;window.removeEventListener('focus',check)}
+  },[user,tries])
+  async function logout(){
+    try{
+      await api('/session',{method:'DELETE'})
+      setUser(null);configure(undefined);setError('')
+    }catch(e){setError(reason(e))}
+  }
+  if(error)return <main className="login block"><Alert>{error}</Alert><button className="btn" onClick={()=>{setError('');retry(n=>n+1)}}>다시 연결</button></main>
+  if(user===null)return <Login enter={setUser}/>
+  if(!user||!settings)return <main className="login" role="status">업무 화면을 준비하고 있습니다.</main>
+  return <div className="workspace">
+    <header className="appbar"><Brand/><div className="splitter"/><strong>{user.role==='employee'?'사원':'관리자'}</strong>
+      <div className="right"><small>{user.role==='employee'?user.name+' · '+user.department:'재무 검토'} · 합성 사원</small>
+      <button className="link" onClick={logout}><Icon name="logout" size={18}/>로그아웃</button></div>
+    </header>
+    <main className="page">
+      {settings.profile==='submission'&&<Alert>합성 자료 전용 · 실제 영수증과 개인정보를 업로드하지 마세요.</Alert>}
+      {user.role==='employee'?<EmployeeApp user={user} settings={settings}/>:<AdminApp settings={settings}/>}
+    </main>
+  </div>
 }
 createRoot(document.getElementById('root')!).render(<App/>)

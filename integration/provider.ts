@@ -1,0 +1,70 @@
+import {ValidationError} from '../server/src/domain.ts'
+
+const keys=['total','taxableSupply','exempt','vat'] as const
+type Key=typeof keys[number]
+type Amounts=Record<Key,number|null>
+type Output={status:'balanced'|'inconsistent'|'missing';inspect:Key[]}
+type Options={env?:NodeJS.ProcessEnv;send?:typeof fetch;now?:()=>number}
+
+function amounts(input:Record<string,unknown>):Amounts {
+  if(!input||typeof input!=='object'||Array.isArray(input))throw new ValidationError(422,'AMOUNT','금액을 확인하세요.')
+  const clean={} as Amounts
+  for(const key of keys) {
+    const n=input[key]
+    if(n!==null && (typeof n!=='number'||!Number.isSafeInteger(n)||n<0||n>999999999))
+      throw new ValidationError(422,'AMOUNT','비식별 원화 금액만 입력하세요.')
+    clean[key]=n as number|null
+  }
+  return clean
+}
+function readResult(content:string):Output {
+  const value=JSON.parse(content.trim().replace(/^```(?:json)?\s*|\s*```$/g,''))
+  if(!value||!['balanced','inconsistent','missing'].includes(value.status)||
+     !Array.isArray(value.inspect)||!value.inspect.every((k:Key)=>keys.includes(k)))throw new Error()
+  return {status:value.status,inspect:[...new Set<Key>(value.inspect)]}
+}
+
+export function provider(options:Options={}) {
+  const env=options.env??process.env
+  const send=options.send??fetch
+  const now=options.now??Date.now
+  const model=env.KHUDDAK_LLM_MODEL??'qwen3.5:27b'
+  const base=env.KHUDDAK_LLM_BASE_URL?.replace(/\/+$/,'')
+  const token=env.KHUDDAK_LLM_API_KEY
+  const enabled=env.KHUDDAK_LLM_PROVIDER==='onsite'&&env.KHUDDAK_FINAL_EVALUATION==='1'
+    &&model==='qwen3.5:27b'&&!!base&&!!token
+  let inFlight=false,cooldown=0
+  function describe(){
+    return {enabled,model:enabled?model:null,source:enabled?'현장 LLM':'로컬 OCR'}
+  }
+  async function check(input:{manual?:boolean;anonymous?:boolean;receipt:Amounts;erp:Amounts}){
+    if(!enabled)throw new ValidationError(403,'DISABLED','현장 LLM은 최종 평가용 설정에서만 사용할 수 있습니다.')
+    if(input.manual!==true||input.anonymous!==true)
+      throw new ValidationError(422,'CONSENT','비식별 금액 한 건을 직접 확인해 주세요.')
+    if(inFlight||now()<cooldown)throw new ValidationError(429,'BUSY','처리 중이거나 연결 대기 중입니다. 잠시 뒤 확인하세요.')
+    const data={receipt:amounts(input.receipt),erp:amounts(input.erp)}
+    const payload={
+      model,reasoning_effort:'none',temperature:0,max_tokens:300,
+      messages:[
+        {role:'system',content:'원화 영수증을 검수하세요. 금액을 추측하지 마세요. 총액=과세공급가액+면세+부가세입니다. ERP 면세 공란은 무시하세요. 양쪽 확인된 값이 다르거나 영수증 합계가 틀리면 inconsistent, 판단 자료가 부족하면 missing, 그 외 balanced. JSON 객체 하나만 답하세요. status는 balanced, inconsistent, missing 중 하나. inspect는 확인할 금액 키 total, taxableSupply, exempt, vat의 배열입니다.'},
+        {role:'user',content:JSON.stringify(data)}
+      ]
+    }
+    inFlight=true
+    try {
+      const response=await send(base+'/chat/completions',{
+        method:'POST',redirect:'error',signal:AbortSignal.timeout(90_000),
+        headers:{'Content-Type':'application/json',Authorization:'Bearer '+token},
+        body:JSON.stringify(payload)
+      })
+      if(!response.ok)throw new Error()
+      const answer=await response.json()
+      const result=readResult(answer.choices[0].message.content)
+      return {...result,source:options.send?'모의 응답':'사내 LLM',model}
+    }catch{
+      cooldown=now()+10_000
+      throw new ValidationError(503,'ON_SITE_UNAVAILABLE','현장 응답을 받지 못했습니다. 입력과 기존 대조를 유지합니다. 직접 검토하거나 10초 후 다시 요청하세요.')
+    }finally{inFlight=false}
+  }
+  return {describe,check}
+}

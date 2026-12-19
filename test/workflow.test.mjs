@@ -1,0 +1,189 @@
+import { test } from 'node:test'
+import assert from 'node:assert/strict'
+import { mkdtempSync, rmSync } from 'node:fs'
+import { randomUUID } from 'node:crypto'
+import { join } from 'node:path'
+import { tmpdir } from 'node:os'
+import { DatabaseSync } from 'node:sqlite'
+import { createService } from '../integration/app.ts'
+
+const draft = {
+  employeeNo: '1001', merchantName: '합성상점', businessNo: '000-00-00000',
+  paidOn: '2026-12-19', approvalNo: '00000001',
+  total: 16000, taxableSupply: 10000, exempt: 5000, vat: 1000,
+}
+const request = (method, data, version) => ({
+  method, headers: { 'Content-Type': 'application/json', ...(version == null ? {} : { 'X-Receipt-Version': String(version) }) },
+  body: data == null ? undefined : JSON.stringify(data),
+})
+const post = data => request('POST', data)
+const correction = (reason, version) => post({ action: 'return', reason, version })
+const approve = version => post({ action: 'approve', version })
+
+async function fixture(t, profile = 'local') {
+  const dataDir = mkdtempSync(join(tmpdir(), 'khuddak-decision-'))
+  const codes = { admin: randomUUID(), employees: { '1001': randomUUID(), 'A-2002': randomUUID() } }
+  let service, address
+  function database(fn) {
+    const db = new DatabaseSync(join(dataDir, 'khuddak.sqlite'))
+    try { return fn(db) } finally { db.close() }
+  }
+  async function restart(whenStopped) {
+    if (service) await service.close()
+    if (whenStopped) database(whenStopped)
+    service = createService({ dataDir, codes, env: { KHUDDAK_PROFILE: profile } })
+    address = 'http://127.0.0.1:' + await service.listen(0) + '/api'
+  }
+  await restart()
+  t.after(async () => {
+    await service.close()
+    rmSync(dataDir, { recursive: true, force: true })
+  })
+  const send = (path, opts) => fetch(address + path, opts)
+  async function login(employeeNo) {
+    const response = await send('/session', post(employeeNo
+      ? { role: 'employee', employeeNo, code: codes.employees[employeeNo] }
+      : { role: 'admin', code: codes.admin }))
+    assert.equal(response.status, 200)
+    const cookie = response.headers.get('set-cookie').split(';')[0]
+    return (path, options = {}) => send(path, { ...options, headers: { ...options.headers, cookie } })
+  }
+  return { login, send, restart, database }
+}
+async function receipt(response, status = 200) {
+  const { receipt: record, error } = await response.json()
+  assert.equal(response.status, status, error?.message)
+  return record
+}
+async function expectError(response, status, code) {
+  assert.equal(response.status, status)
+  const body = await response.json()
+  assert.equal(body.error.code, code)
+  assert.equal(body.receipt, undefined)
+}
+
+test('검수 1 · 사원 제출, 보완 요청, 본인 재제출, 승인, 승인 후 재보완과 재시작', async t => {
+  const { login, restart, database } = await fixture(t, 'submission')
+  const admin = await login(), phone = await login('1001'), pc = await login('1001')
+  assert.equal((await (await admin('/settings')).json()).profile, 'submission')
+  const input = post(draft)
+  input.headers['Idempotency-Key'] = randomUUID()
+  const submitted = await receipt(await phone('/receipts', input), 201)
+  const path = '/receipts/' + submitted.id, decide = path + '/decision'
+  assert.deepEqual(submitted.workflow, { state: 'submitted', version: 1, reason: null, updatedAt: submitted.createdAt })
+  const returned = await receipt(await admin(decide, correction('  부가세를 확인하세요.  ', 1)))
+  assert.equal(returned.workflow.reason, '부가세를 확인하세요.')
+  assert.equal(returned.workflow.version, 2)
+  assert.equal(returned.workflow.state, 'returned')
+  assert.deepEqual(await receipt(await phone('/receipts', input)), returned)
+  assert.deepEqual((await (await pc('/receipts')).json()).items, [returned])
+  await expectError(await admin(decide, approve(2)), 409, 'DECISION_CONFLICT')
+  const changed = await receipt(await pc(path, request('PATCH', { vat: 900, taxableSupply: 10100 }, 2)))
+  assert.equal(changed.workflow.state, 'submitted')
+  assert.equal(changed.workflow.version, 3)
+  assert.equal(changed.workflow.reason, null)
+  assert.equal(changed.expenseAmount, 15100)
+  assert.deepEqual(await receipt(await phone(path)), changed)
+  const accepted = await receipt(await admin(decide, approve(3)))
+  assert.equal(accepted.workflow.state, 'approved')
+  assert.equal(accepted.workflow.version, 4)
+  await expectError(await phone(path, request('PATCH', { total: 1_000 })), 409, 'RECEIPT_APPROVED')
+  await expectError(await pc(path, request('DELETE', null, 4)), 409, 'RECEIPT_APPROVED')
+  await expectError(await admin(decide, approve(4)), 409, 'DECISION_CONFLICT')
+  await restart()
+  await expectError(await admin(path), 401, 'AUTH')
+  const newAdmin = await login(), newEmployee = await login('1001')
+  assert.deepEqual(await receipt(await newEmployee(path)), accepted)
+  assert.deepEqual(await receipt(await newAdmin(path)), accepted)
+  const recheck = await receipt(await newAdmin(decide, correction('다시 확인하세요.', 4)))
+  assert.equal(recheck.workflow.state, 'returned')
+  assert.equal(recheck.workflow.version, 5)
+  assert.equal((await receipt(await newEmployee(path))).workflow.reason, '다시 확인하세요.')
+  const stateLog = database(db => db.prepare('SELECT state FROM receipt_workflow WHERE receipt_id=? ORDER BY version')
+    .all(submitted.id).map(x => x.state))
+  assert.deepEqual(stateLog, ['submitted', 'returned', 'submitted', 'approved', 'returned'])
+  assert.equal((await newEmployee(path, request('DELETE', null, 5))).status, 204)
+  assert.equal(database(db => db.prepare('SELECT COUNT(*) AS n FROM receipt_workflow').get().n), 0)
+})
+
+test('검수 2 · 로그인과 권한, 사유·버전·허용 필드 검사, 같은 사원과 다른 사원 구분', async t => {
+  const { send, login } = await fixture(t)
+  const admin = await login(), one = await login('1001'), other = await login('A-2002')
+  const saved = await receipt(await one('/receipts', post(draft)), 201)
+  const path = '/receipts/' + saved.id, decide = path + '/decision'
+  await expectError(await send(decide, approve(1)), 401, 'AUTH')
+  await expectError(await one(decide, approve(1)), 403, 'ADMIN')
+  await expectError(await other(decide, correction('check', 1)), 403, 'ADMIN')
+  await expectError(await admin(decide), 405, 'METHOD')
+  await expectError(await admin('/receipts/missing/decision', approve(1)), 404, 'NOT_FOUND')
+  for (const reason of ['', '  ', null, undefined, {}, 1, '가'.repeat(301), 'a\0b']) {
+    await expectError(await admin(decide, correction(reason, 1)), 422, 'INVALID_RETURN_REASON')
+  }
+  for (const v of [undefined, '1', null, -1, 0, 2.5, true, Number.MAX_SAFE_INTEGER + 1]) {
+    await expectError(await admin(decide, approve(v)), 422, 'INVALID_RECEIPT_VERSION')
+  }
+  for (const value of ['0', '3.5', '-1', '01', '1,2', 'bad', '9007199254740992']) {
+    await expectError(await one(path, request('PATCH', { total: 14000 }, value)), 422, 'INVALID_RECEIPT_VERSION')
+    await expectError(await one(path, request('DELETE', null, value)), 422, 'INVALID_RECEIPT_VERSION')
+  }
+  await expectError(await admin(decide, post({ action: 'return', version: 1, reason: '오류', employeeNo: 'other' })), 422, 'INVALID_DECISION')
+  await expectError(await admin(decide, post({ action: 'admin', version: 1 })), 422, 'INVALID_DECISION')
+  await expectError(await one(path, request('PATCH', { workflow: { state: 'approved' } }, 1)), 422, 'UNKNOWN_FIELD')
+  assert.deepEqual(await receipt(await admin(path)), saved)
+  const reason = '가'.repeat(300)
+  const returned = await receipt(await admin(decide, correction(reason, 1)))
+  assert.equal(returned.workflow.reason, reason)
+  for (const options of [undefined, request('DELETE', null, 2), request('PATCH', { vat: 0 }, 2)]) {
+    await expectError(await other(path, options), 404, 'NOT_FOUND')
+  }
+  await expectError(await other('/receipts?employeeNo=1001'), 403, 'FORBIDDEN')
+  assert.deepEqual((await (await other('/receipts')).json()).items, [])
+  assert.deepEqual((await (await admin('/receipts?employeeNo=1001')).json()).items, [returned])
+  await expectError(await one(path, request('PATCH', { employeeNo: 'A-2002' }, 2)), 403, 'FORBIDDEN')
+  await expectError(await admin(path, request('PATCH', { total: 17000 }, 2)), 403, 'FORBIDDEN')
+  assert.deepEqual(await receipt(await one(path)), returned)
+})
+
+test('검수 3 · 동시 보완·승인, 재전송, 오래된 수정·삭제는 한 버전만 반영한다', async t => {
+  const { login } = await fixture(t)
+  const mobile = await login('1001'), pc = await login('1001'), admin1 = await login(), admin2 = await login()
+  const original = await receipt(await mobile('/receipts', post(draft)), 201)
+  const path = '/receipts/' + original.id, decide = path + '/decision'
+  const updates = await Promise.all([
+    pc(path, request('PATCH', { total: 18000 }, 1)),
+    mobile(path, request('PATCH', { total: 20000 }, 1)),
+  ])
+  assert.deepEqual(updates.map(r => r.status).sort(), [200, 409])
+  const current = await receipt(await admin1(path))
+  assert.equal(current.workflow.version, 2)
+  assert.ok([18000, 20000].includes(current.total))
+  await expectError(await admin1(decide, approve(1)), 409, 'STALE_RECEIPT')
+  await expectError(await pc(path, request('DELETE', null, 1)), 409, 'STALE_RECEIPT')
+  const decisions = await Promise.all([
+    admin1(decide, approve(2)),
+    admin2(decide, correction('교차 확인', 2)),
+  ])
+  assert.deepEqual(decisions.map(r => r.status).sort(), [200, 409])
+  const winner = await receipt(decisions.find(r => r.status === 200))
+  assert.equal(winner.workflow.version, 3)
+  await expectError(await admin1(decide, approve(2)), 409, 'STALE_RECEIPT')
+  await expectError(await admin2(decide, correction('교차 확인', 2)), 409, 'STALE_RECEIPT')
+  await expectError(await pc(path, request('PATCH', { total: 1_000 }, 2)), 409, 'STALE_RECEIPT')
+  assert.deepEqual(await receipt(await mobile(path)), winner)
+})
+
+test('검수 4 · 이전 버전 DB에 상태와 이력 표가 없으면 내역을 보존하여 제출 상태로 복구한다', async t => {
+  const { login, restart, database } = await fixture(t)
+  const pc = await login('1001')
+  const saved = await receipt(await pc('/receipts', post(draft)), 201)
+  const path = '/receipts/' + saved.id
+  await restart(db => db.exec('DROP TRIGGER submit_new_receipt; DROP TABLE receipt_workflow;'))
+  const employee = await login('1001')
+  const migrated = await receipt(await employee(path))
+  assert.deepEqual(migrated, saved)
+  const changed = await receipt(await employee(path, request('PATCH', { total: 18000 })))
+  assert.equal(changed.workflow.version, 2)
+  await restart()
+  assert.equal(database(db => db.prepare('SELECT COUNT(*) AS n FROM receipt_workflow').get().n), 2)
+  assert.deepEqual(await receipt(await (await login('1001'))(path)), changed)
+})

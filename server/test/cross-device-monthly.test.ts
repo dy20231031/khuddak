@@ -395,10 +395,10 @@ test('PC 등록 → 모바일 12월 이동 → 양쪽 조회·집계 일치 → 
   assert.equal(mobileList.body.items[0].id, receiptId)
 
   // 8. 앱을 닫고 같은 dataDir로 새 앱을 띄운다. 포트가 달라도 12월 데이터는 유지되고 11월은 비어 있다.
-  const firstBaseUrl = running.baseUrl
+  const firstApp = running.app
   await running.app.close()
   running = await boot(dataDir)
-  assert.notEqual(running.baseUrl, firstBaseUrl, '재시작 후 base URL(새 포트)이 달라야 한다')
+  assert.notEqual(running.app, firstApp, '같은 포트가 다시 배정돼도 새 인스턴스여야 한다')
 
   const pcAfterRestart = await running.pcClient.get<{ receipt: Receipt }>(`/api/receipts/${receiptId}`)
   assert.equal(pcAfterRestart.status, 200)
