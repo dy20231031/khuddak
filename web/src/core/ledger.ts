@@ -39,6 +39,7 @@ export type Transaction = Evidence & {
   costs: Line[]
   tax: Line|null
   uncertain: boolean
+  taxReference?: true
 }
 export type Status = '일치'|'불일치'|'확인 필요'
 export const compareLabels = {
@@ -185,7 +186,8 @@ export function fieldsFor(scan:Scan|null,row:Transaction|null) {
     const delta=typeof left==='number' && typeof right==='number' ? right-left : null
     const equal=left===null||right===null||left===''||right==='' ? null
       : key==='merchantName'? names(scan?.merchantName,row?.merchantName)===2 : left===right
-    const line=key==='total' ? [...(row?.costs??[]).map(c=>c.lineNo),row?.tax?.lineNo].filter(Boolean).join(' + ')
+    const line=key==='total'&&row?.taxReference ? null
+      : key==='total' ? [...(row?.costs??[]).map(c=>c.lineNo),row?.tax?.lineNo].filter(Boolean).join(' + ')
       : row?.tax?.lineNo || row?.cost?.lineNo
     return {key,left,right,delta,equal,line}
   })
@@ -246,12 +248,27 @@ function candidate(s:Scan,r:Transaction) {
   const strong=!conflict&&(!!s.voucherNo && evidence>=2 || evidence===3) && (firm||merchant===2||!!s.voucherNo&&date&&total&&vat)
   // The VAT line is unreadable. Two original number regions can locate a candidate
   // for a reviewer but cannot supply the missing VAT or make the comparison pass.
-  const provisional=!strong&&!conflict&&!r.uncertain&&!!s.voucherNo&&date&&total&&supply&&
+  const printed=!strong&&!conflict&&!!s.voucherNo&&date&&total&&supply&&
     s.vat==null&&s.total!>0&&s.taxableSupply!>0&&s.taxableSupply!<=s.total!&&
     !!s.location?.trim()&&!!s.snippets?.total&&!!s.snippets.taxableSupply&&!s.warning&&
     (!s.original||s.original.total===s.total&&s.original.taxableSupply===s.taxableSupply)
   const score=Number(firm)*7+merchant*2+Number(date)*5+Number(total)*5+Number(vat)*2+Number(supply)
-  return {row:r,score,signs,strong,firm,merchant,conflict,provisional,date,total}
+  return {row:r,score,signs,strong,firm,merchant,conflict,printed,provisional:printed&&!r.uncertain,date,total}
+}
+
+// 비용행이 여러 건이라도 원본 과세액과 전표 부가세의 합을 원본 총액과 대조할 수 있다.
+// 그 근거로 특정할 수 있는 것은 부가세행뿐이다. 원본에 없는 세액은 채우지 않는다.
+const taxReferenceId=(r:Transaction)=>[r.voucherNo,'tax',r.tax?.sourceRow].join('/')
+function canReferenceTax(s:Scan,ranked:ReturnType<typeof candidate>[],scans:Scan[]) {
+  const top=ranked[0],row=top?.row
+  if(!top?.printed||!row.uncertain||!row.tax||!row.cost||row.vat==null||row.vat<=0||
+    row.expense!==row.taxableSupply||s.taxableSupply==null||s.taxableSupply+row.vat!==s.total||
+    s.businessNo||s.merchantName||!s.fingerprint?.trim()||s.employee||s.original||s.corrected||
+    (s.selectedId&&s.selectedId!==taxReferenceId(row))||(s.exempt!=null&&s.exempt!==0))return false
+  // 비용이 연결되지 않아 총액을 모르는 다른 부가세행도 경합 후보에 포함한다.
+  if(ranked.some(c=>c!==top&&c.date&&(c.total||c.row.taxableSupply===s.taxableSupply)))return false
+  return !scans.some(other=>other!==s&&(!other.voucherNo||other.voucherNo===s.voucherNo)&&
+    other.paidOn===s.paidOn&&(other.total===s.total||other.taxableSupply===s.taxableSupply))
 }
 
 // Detect two or three authorizations with the same merchant and day. Count combinations
@@ -311,8 +328,23 @@ export function reconcile(scans:Scan[], ledger:Line[], coverage=true) {
     const pick=selected??(plausible.length===1&&plausible[0]===top ? top : null)
     if(pick) claimed.set(pick.row.id,(claimed.get(pick.row.id)??0)+1)
     const display=selected?[selected,...ranked.filter(c=>c!==selected)]:ranked
-    return {s,pick,candidates:[...new Set([...display.slice(0,4),...plausible])],ambiguous:plausible.length>1}
+    const taxOnly=!pick&&!plausible.length&&!ranked.some(c=>c.strong)&&canReferenceTax(s,ranked,scans)
+    return {s,pick,candidates:[...new Set([...display.slice(0,4),...plausible])],ambiguous:plausible.length>1,taxOnly}
   })
+  // 먼저 수동 선택과 기존 연결을 모두 반영해 원본 순서에 따라 다른 거래를 가로채지 않는다.
+  for(const entry of picks){
+    if(!entry.taxOnly||seen.get(entry.s.fingerprint!)!==1)continue
+    const top=entry.candidates[0],id=top.row.id
+    if(considered.has(id))continue
+    // 후보를 다시 선택해도 특정 비용행을 선택한 것으로 바뀌지 않게 별도 ID를 사용한다.
+    top.row={...transaction(null,top.row.tax,true),id:taxReferenceId(top.row),taxReference:true}
+    top.total=false
+    top.signs=['결제일','과세 공급가액','원본 과세액과 전표 부가세의 합이 영수증 총액과 일치']
+    top.provisional=true
+    entry.pick=top
+    considered.add(id)
+    claimed.set(top.row.id,1)
+  }
   function assess(s:Scan|null, row:Transaction|null, candidates:ReturnType<typeof candidate>[], ambiguous=false) {
     const fields=fieldsFor(s,row)
     const paymentProof=!!(s&&row&&paymentEvidence(s,row,tx))
@@ -336,11 +368,13 @@ export function reconcile(scans:Scan[], ledger:Line[], coverage=true) {
       else if(!row) reasons.push(!tx.length?'ERP 원장을 올려 주세요.':!s.paidOn&&s.total==null?'판독 불가 · 날짜와 금액을 확인하세요.':candidates.length?'거래를 특정하기 어렵습니다. 후보를 확인하세요.':'전표 누락 의심 · 해당 거래를 찾지 못했습니다.')
       if(conflict) reasons.push('사업자번호가 달라 같은 거래인지 확인해야 합니다.')
       if(!row&&candidates.some(c=>c.conflict))reasons.push('사업자번호가 다른 후보는 자동으로 연결하지 않습니다.')
-      if(row&&!s.selectedId&&candidates.some(c=>c.row===row&&c.provisional))
+      if(row?.taxReference)
+        reasons.push('같은 전표에서 부가세행만 검토 후보로 표시했습니다. 원본 부가세와 대응하는 비용행을 확인하세요.')
+      else if(row&&!s.selectedId&&candidates.some(c=>c.row===row&&c.provisional))
         reasons.push('결제일·총액이 같은 전표 거래 한 건에 과세 공급가액도 일치합니다. 부가세를 원본에서 확인하세요.')
       const amountIssue=amountEvidence(s,row,fields,paymentProof)
       if(amountIssue)reasons.push(amountIssue)
-      if(row?.uncertain) reasons.push('비용과 부가세 행의 연결 근거가 부족합니다.')
+      if(row?.uncertain&&!row.taxReference) reasons.push('비용과 부가세 행의 연결 근거가 부족합니다.')
       if(row && !row.tax) reasons.push('부가세 행이 없습니다. 비용만 있는 거래인지 확인하세요.')
     }
     const uncertain=!!reasons.length || (unverifiedName && !changes.length)
