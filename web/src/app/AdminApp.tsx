@@ -1,7 +1,9 @@
 import {OpenRow} from './BuroList'
 import {Proof} from './Proof'
-import {useEffect,useMemo,useRef,useState} from 'react'
+import {useEffect,useLayoutEffect,useMemo,useRef,useState} from 'react'
 import {reconcile,type Finding,type Line,type Scan,type Status} from '../core/ledger'
+import {afterCorrection,defaultQuery,reviewOrders,reviewPositions,reviewStates,type ReviewQuery} from '../core/review-list'
+import './review-list.css'
 import {api,monthNow,post,readERP,reason,won,type Decision,type Receipt,type Settings} from './api'
 import {acceptedFiles,BatchRecovery,readBatch,upload,type Upload} from './BatchRecovery'
 import {Alert,amounts,Flag,Icon,InfoFields,Month} from './common'
@@ -25,9 +27,6 @@ function identityText(s:Finding){
 }
 function tables(f:Finding){
   return [...(f.row?.costs??[]),...(f.row?.tax?[f.row.tax]:[])].map(r=>r.lineNo||r.sourceRow).join(' + ')
-}
-function queryText(f:Finding){
-  return [identityText(f),f.scan?.file,f.scan?.location,f.row?.voucherNo,f.scan?.voucherNo,tables(f),...f.reasons].join(' ').toLowerCase()
 }
 
 
@@ -91,9 +90,10 @@ export function AdminApp({settings,locked=false}:{settings:Settings;locked?:bool
   const [ledgerName,labelLedger]=useState('')
   const [coverage,cover]=useState(false)
   const [group,setGroup]=useState('')
-  const [filter,show]=useState<Filter>('전체')
-  const [search,find]=useState('')
-  const [selected,select]=useState(0)
+  const [query,setQuery]=useState(defaultQuery)
+  const [preferred,select]=useState<number|null>(null)
+  const queue=useRef<HTMLDivElement>(null),queueTop=useRef(0)
+  const revised=useRef<number|null>(null)
   const [editing,edit]=useState<Editor|null>(null)
   const [progress,report]=useState('')
   const [loading,load]=useState(false)
@@ -110,17 +110,19 @@ export function AdminApp({settings,locked=false}:{settings:Settings;locked?:bool
   const detail=useRef<HTMLElement>(null)
   const findings=useMemo(()=>reconcile(scans,lines,coverage),[scans,lines,coverage])
   const vouchers=useMemo(()=>Array.from(new Set(lines.flatMap(l=>l.voucherNo?[l.voucherNo]:[]))).sort(),[lines])
+  const positions=useMemo(()=>reviewPositions(findings,i=>decisions[refs[i]]?.confirmed,query),[findings,refs,decisions,query])
+  const selected=preferred!=null&&positions.includes(preferred)?preferred:positions[0]??-1
+  const activeFilters=[query.status!=='전체'&&query.status,query.review!=='전체'&&query.review,
+    query.from&&query.from+'부터',query.to&&query.to+'까지',query.search.trim()&&'검색어 적용'].filter(Boolean)
   const f=findings[selected]
   const ref=refs[selected]
   const current=decisions[ref]
   const canReview=!!f&&!editing&&!loading&&!busy&&!locked&&!!current&&(f.scan?hasEntry(f.scan):!!f.row)
   const count=(k:Filter,i:number)=>{
     if(k==='검토 완료')return !!decisions[refs[i]]?.confirmed
-    if(k==='미검토')return !decisions[refs[i]]?.confirmed
+    if(k==='미검토')return decisions[refs[i]]?.confirmed===false
     return k==='전체'||findings[i]?.status===k
   }
-  const visible=(k:Filter)=>findings.map((_,i)=>i).filter(i=>count(k,i)&&queryText(findings[i]).includes(search.toLowerCase()))
-  const positions=visible(filter)
   const mode=demoMode?'합성 예시 · 모의 판독':'로컬 OCR'
   const unresolved=jobs.some(j=>j.state==='failed'||j.state==='stopped'||j.state==='waiting')
   const comparison=useMemo(()=>{
@@ -138,6 +140,29 @@ export function AdminApp({settings,locked=false}:{settings:Settings;locked?:bool
   const fileCount=demoMode?new Set(scans.map(s=>s.file)).size:jobs.length
   const partialCount=jobs.filter(j=>j.state==='partial').length
   const recoveryDisabled=loading||busy||!!editing||locked
+  useLayoutEffect(()=>{if(queue.current)queue.current.scrollTop=queueTop.current},[tab])
+  useLayoutEffect(()=>{
+    if(revised.current==null)return
+    const updated=findings[revised.current]
+    revised.current=null
+    if(updated)setQuery(prev=>afterCorrection(updated,prev))
+  },[findings])
+  const editingNow=!!editing
+  useEffect(()=>{
+    if(!editingNow)return
+    function warn(e:BeforeUnloadEvent){e.preventDefault();e.returnValue=true}
+    function preventReplacement(e:DragEvent){
+      if(e.dataTransfer?.types.includes('Files'))e.preventDefault()
+    }
+    window.addEventListener('beforeunload',warn)
+    window.addEventListener('dragover',preventReplacement)
+    window.addEventListener('drop',preventReplacement)
+    return ()=>{
+      window.removeEventListener('beforeunload',warn)
+      window.removeEventListener('dragover',preventReplacement)
+      window.removeEventListener('drop',preventReplacement)
+    }
+  },[editingNow])
   useEffect(()=>()=>cancel.current?.abort(),[])
   useEffect(()=>{if(locked)cancel.current?.abort()},[locked])
   useEffect(()=>{
@@ -155,14 +180,21 @@ export function AdminApp({settings,locked=false}:{settings:Settings;locked?:bool
     })().catch(e=>{if(active)fail(reason(e))})
     return ()=>{active=false}
   },[findings,loading,reload])
+  function updateQuery(change:Partial<ReviewQuery>){
+    setQuery(prev=>({...prev,...change}));select(null)
+    queueTop.current=0
+    if(queue.current)queue.current.scrollTop=0
+  }
   function resetFocus(){
-    show('전체');select(0);find('');edit(null);fail('');identify([])
+    updateQuery(defaultQuery);edit(null);fail('');identify([])
   }
   function clear(){
+    if(recoveryDisabled)return
     if(isActive&&!confirm('현재 대조 목록을 닫을까요? 저장한 검토 기록은 유지됩니다.'))return
     resetFocus();setScans([]);setJobs([]);setLines([]);markDemo(false);labelLedger('');cover(false);setGroup('');time(0);expand(true);report('')
   }
   function example(){
+    if(recoveryDisabled)return
     const data=demo()
     resetFocus();markDemo(true);setScans(data.scans);setLines(data.lines)
     labelLedger('합성 전표.xlsx');cover(false);expand(false);time(0)
@@ -175,7 +207,11 @@ export function AdminApp({settings,locked=false}:{settings:Settings;locked?:bool
       if(!result.rows.length)throw new Error('원장에 전표행이 없습니다.')
       resetFocus();setLines(result.rows);labelLedger(file.name);cover(false);setGroup('')
       if(result.issues?.length)fail('전표에서 확인이 필요한 항목 '+result.issues.length+'건이 발견됐습니다.')
-      if(scans.length)expand(false)
+      if(scans.length){
+        // Source row numbers can be reused by a replacement workbook.
+        setScans(prev=>prev.map(s=>s.selectedId?{...s,selectedId:undefined}:s))
+        expand(false)
+      }
     }catch(e){fail(reason(e))}finally{load(false);report('')}
   }
   async function run(files?:Upload[]){
@@ -215,9 +251,11 @@ export function AdminApp({settings,locked=false}:{settings:Settings;locked?:bool
     }
   }
   function addFiles(files:FileList|null){
+    if(recoveryDisabled)return
     void run(Array.from(files??[],file=>upload(file,group,vouchers)))
   }
   function dismiss(job:Upload){
+    if(recoveryDisabled)return
     setJobs(prev=>job.seen.length?prev.map(j=>j.id===job.id?{...j,state:'partial'}:j):prev.filter(j=>j.id!==job.id))
   }
   async function confirmFinding(){
@@ -227,9 +265,14 @@ export function AdminApp({settings,locked=false}:{settings:Settings;locked?:bool
     try{
       const result=await api<Decision>('/reviews',post({ref,confirmed:next,previous:current.stamp}))
       decide(prev=>({...prev,[ref]:result}))
-      const more=positions.filter(i=>i!==selected&&(!next||!decisions[refs[i]]?.confirmed))
-      if(next&&more.length)select(more.find(i=>i>selected)??more[0])
-      else if(filter==='검토 완료'||filter==='미검토'){show('전체')}
+      const at=positions.indexOf(selected)
+      const more=[...positions.slice(at+1),...positions.slice(0,at)]
+        .find(i=>refs[i]!==ref&&(!next||decisions[refs[i]]?.confirmed===false))
+      if(more!==undefined&&(next||query.review!=='전체'))select(more)
+      else{
+        select(selected)
+        if(query.review!=='전체')setQuery(prev=>({...prev,review:'전체'}))
+      }
     }catch(e){fail(reason(e));requery(x=>x+1)}finally{lock(false)}
   }
   function changeSource({pending,...newValue}:Editor){
@@ -237,9 +280,9 @@ export function AdminApp({settings,locked=false}:{settings:Settings;locked?:bool
     const original=pending?null:f?.scan
     const index=original?scans.indexOf(original):-1
     const value=original?revisedScan(original,newValue):newValue
-    if(index<0){setScans(prev=>[...prev,value]);select(scans.length);expand(false)}
-    else setScans(prev=>prev.map((s,i)=>i===index?value:s))
-    show('전체');find('');edit(null);identify([])
+    if(index<0){setScans(prev=>[...prev,value]);select(scans.length);expand(false);setQuery(defaultQuery)}
+    else{revised.current=index;setScans(prev=>prev.map((s,i)=>i===index?value:s));select(selected)}
+    edit(null);identify([])
   }
   function addManual(){
     if(recoveryDisabled)return
@@ -248,14 +291,19 @@ export function AdminApp({settings,locked=false}:{settings:Settings;locked?:bool
     requestAnimationFrame(()=>detail.current?.scrollIntoView({block:'start'}))
   }
   function chooseFilter(next:Filter){
-    show(next);select(visible(next)[0]??-1);edit(null)
+    if(next==='미검토')updateQuery({review:query.review==='미검토'?'전체':'미검토'})
+    else if(next==='검토 완료')updateQuery({review:'검토 완료'})
+    else updateQuery({status:next,review:next==='전체'?'전체':query.review})
   }
   function chooseRow(index:number){
-    select(index);edit(null)
+    if(editing||busy)return
+    select(index)
     if(window.innerWidth<900)requestAnimationFrame(()=>detail.current?.scrollIntoView({block:'start'}))
   }
   const source=f?.scan
+  const linked=f?.candidates.find(c=>c.row===f.row)
   const correction=editing&&<div className="correction block">
+    <small>입력 중에는 대조 자료를 바꿀 수 없습니다. 다시 대조하거나 취소한 뒤 교체하세요.</small>
     <div className="field-grid"><label>연결 전표<select value={editing.voucherNo??''} onChange={e=>edit({...editing,voucherNo:e.target.value||null,selectedId:undefined})}>
       <option value="">전체에서 검색</option>{vouchers.map(v=><option key={v}>{v}</option>)}</select></label>
       <label>원본 위치<input value={editing.location} onChange={e=>edit({...editing,location:e.target.value,checkedAgainstOriginal:false})}/></label></div>
@@ -289,13 +337,13 @@ export function AdminApp({settings,locked=false}:{settings:Settings;locked?:bool
           <div className="actions">
             {!isActive&&<button className="btn" disabled={recoveryDisabled} onClick={example}>합성 예시로 체험</button>}
             {isActive&&<button className="link" disabled={recoveryDisabled} onClick={clear}><Icon name="reset"/>새 대조</button>}
-            {isActive&&!demoMode&&<button className="btn" onClick={()=>expand(x=>!x)}>{expanded?'입력 접기':'자료 추가'}</button>}
+            {isActive&&!demoMode&&<button className="btn" disabled={!!editing} onClick={()=>expand(x=>!x)}>{expanded?'입력 접기':'자료 추가'}</button>}
           </div>
         </div>
         {expanded&&!demoMode&&<>
           <div className="upload-grid">
-            <input hidden type="file" aria-label="ERP 엑셀 선택" accept=".xlsx" ref={first} onChange={e=>{void ledger(e.target.files?.[0]);e.target.value=''}}/>
-            <input hidden type="file" multiple aria-label="원본 문서 선택" accept={acceptedFiles} ref={second}
+            <input hidden type="file" disabled={recoveryDisabled} aria-label="ERP 엑셀 선택" accept=".xlsx" ref={first} onChange={e=>{void ledger(e.target.files?.[0]);e.target.value=''}}/>
+            <input hidden type="file" disabled={recoveryDisabled} multiple aria-label="원본 문서 선택" accept={acceptedFiles} ref={second}
               onChange={e=>{addFiles(e.target.files);e.target.value=''}}/>
             <button className="drop" disabled={recoveryDisabled} onClick={()=>first.current?.click()}
               onDragOver={e=>e.preventDefault()} onDrop={e=>{e.preventDefault();if(!loading)void ledger(e.dataTransfer.files[0])}}>
@@ -305,7 +353,7 @@ export function AdminApp({settings,locked=false}:{settings:Settings;locked?:bool
               <Icon name="scan" size={30}/><span><b>2. 영수증 원본 일괄 선택</b><small>PDF, PPTX, XLSX, 사진 · 파일당 40MB</small></span><Icon name="upload"/></button>
           </div>
           <div className="actions">
-            <label className="month"><span>대상 전표</span><select value={group} disabled={loading} onChange={e=>setGroup(e.target.value)}>
+            <label className="month"><span>대상 전표</span><select value={group} disabled={recoveryDisabled} onChange={e=>setGroup(e.target.value)}>
               <option value="">파일명 대괄호로 연결</option>{vouchers.map(v=><option key={v}>{v}</option>)}</select></label>
             <Month month={month} set={setMonth}/>
             <button className="btn" disabled={recoveryDisabled} onClick={()=>void run()}>등록 사진 가져오기</button>
@@ -324,16 +372,36 @@ export function AdminApp({settings,locked=false}:{settings:Settings;locked?:bool
       {!isActive&&!loading&&!editing?<div className="empty panel"><Icon name="list" size={40}/><b>전표와 증빙을 올리면 대조 결과가 표시됩니다.</b>
         <small>다른 사진과 함께 찍힌 영수증도 원본 위치별로 나눠서 확인할 수 있습니다.</small></div>:<>
         <div className="metrics panel filters">
-          {(['전체',...states,'검토 완료'] as Filter[]).map(k=><button key={k} data-status={k} aria-pressed={filter===k}
-            disabled={!!editing} onClick={()=>chooseFilter(k)}><small>{k}</small><strong>{findings.filter((_,i)=>count(k,i)).length}건</strong></button>)}
+          {(['전체',...states,'검토 완료'] as Filter[]).map(k=><button key={k} data-status={k}
+            aria-pressed={k==='검토 완료'?query.review===k:query.status===k&&(k!=='전체'||query.review==='전체')}
+            disabled={!!editing||busy} onClick={()=>chooseFilter(k)}><small>{k}</small><strong>{findings.filter((_,i)=>count(k,i)).length}건</strong></button>)}
         </div>
+        <section className="panel review-tools" aria-label="거래 목록 조건">
+          <div className="review-options">
+            <label>정렬<select aria-label="대조 정렬" disabled={!!editing||busy} value={query.order}
+              onChange={e=>updateQuery({order:e.target.value as ReviewQuery['order']})}>
+              {reviewOrders.map(order=><option key={order}>{order}</option>)}</select></label>
+            <label>검토 상태<select aria-label="검토 상태" disabled={!!editing||busy} value={query.review}
+              onChange={e=>updateQuery({review:e.target.value as ReviewQuery['review']})}>
+              {reviewStates.map(state=><option key={state}>{state}</option>)}</select></label>
+            <label>결제일 시작<input type="date" disabled={!!editing||busy} value={query.from} onChange={e=>updateQuery({from:e.target.value})}/></label>
+            <label>결제일 종료<input type="date" disabled={!!editing||busy} value={query.to} onChange={e=>updateQuery({to:e.target.value})}/></label>
+            <button className="btn" disabled={!!editing||busy} onClick={()=>updateQuery(defaultQuery)}><Icon name="reset"/>필터 초기화</button>
+          </div>
+          <div className="review-summary" role="status">
+            <strong>검색 결과 {positions.length}건 / 전체 {findings.length}건</strong>
+            <span>{activeFilters.length?activeFilters.join(' · '):'전체 거래'}</span>
+            {query.to&&query.from>query.to&&<b>종료일을 시작일 이후로 지정하세요.</b>}
+            {query.order==='차액 큰 순'&&<span>결제금액·과세 공급가액·부가세 중 절댓값이 가장 큰 차액을 기준으로 정렬합니다.</span>}
+          </div>
+        </section>
         <div className="review-grid">
           <aside className="panel block queue">
-            <div className="section-title"><h2>거래 목록</h2><button className="link" disabled={!!editing} onClick={()=>chooseFilter('미검토')}>미검토만</button></div>
-            <input type="search" disabled={!!editing} value={search} aria-label="거래 목록 검색" placeholder="거래처, 전표행, 누락, 중복" onChange={e=>{const s=e.target.value;find(s);edit(null);select(findings.findIndex((r,i)=>count(filter,i)&&queryText(r).includes(s.toLowerCase())))}}/>
-            <div className="buro queue-items">{!positions.length?<small>조건에 맞는 거래가 없습니다.</small>:positions.map(i=>{
+            <div className="section-title"><h2>거래 목록</h2><button className="link" disabled={!!editing||busy} aria-pressed={query.review==='미검토'} onClick={()=>chooseFilter('미검토')}>미검토만</button></div>
+            <input type="search" disabled={!!editing||busy} value={query.search} aria-label="거래 목록 검색" placeholder="거래처, 전표행, 누락, 중복" onChange={e=>updateQuery({search:e.target.value})}/>
+            <div className="buro queue-items" ref={queue} onScroll={e=>{queueTop.current=e.currentTarget.scrollTop}}>{!positions.length?<small>조건에 맞는 거래가 없습니다.</small>:positions.map(i=>{
               const a=findings[i]
-              return <OpenRow key={i} disabled={!!editing} selected={selected===i&&!editing?.pending} action={()=>chooseRow(i)}
+              return <OpenRow key={i} disabled={!!editing||busy} selected={selected===i&&!editing?.pending} action={()=>chooseRow(i)}
                 icon="receipt_long" title={identityText(a)} value={won(a.scan?a.scan.total:a.row?.total)}
                 subtitle={[(a.scan?.paidOn||a.row?.paidOn)?.replaceAll('-','.')||'날짜 미확인',a.scan?.location||tables(a)].filter(Boolean).join(' · ')}
                 tone={a.status==='불일치'?3:a.status==='일치'?2:0}
@@ -345,7 +413,7 @@ export function AdminApp({settings,locked=false}:{settings:Settings;locked?:bool
             {editing?.pending?<><h2>영수증 직접 입력</h2><small>다시 대조하면 거래 목록에 추가됩니다.</small>{correction}</>:f?<>
               <div className="section-title"><h2>{identityText(f)}</h2>
                 <div className="actions"><Flag value={f.status}/>{current?.confirmed&&<Flag value="검토 완료"/>}
-                  <button className="link" disabled={busy||loading} onClick={()=>requery(v=>v+1)}><Icon name="reset"/>기록 조회</button></div></div>
+                  <button className="link" disabled={busy||loading||!!editing} onClick={()=>requery(v=>v+1)}><Icon name="reset"/>기록 조회</button></div></div>
               <div className="audit"><div className="evidence"><div className="sources">
                 <div><small>영수증 원본</small><strong>{source?.file||'원본 미연결'}</strong>
                   <p>{source?.location}</p>
@@ -355,6 +423,7 @@ export function AdminApp({settings,locked=false}:{settings:Settings;locked?:bool
               </div>
               {source&&<>
                 <Proof scan={source}/>
+                {linked&&<small>{source.selectedId?'관리자 선택':linked.provisional?'검토 후보':'연결 근거'} · {linked.signs.join(' · ')||'자동 연결 근거 없음'}</small>}
                 <div className="actions"><small>사업자 {source.businessNo||'미확인'} · {source.city||'지역 미확인'} · 면세 {won(source.exempt)}</small>
                   {source.originalFile&&<OriginalViewer key={[source.file,source.position,source.fingerprint].join('-')}
                     file={source.originalFile} position={source.position} title={source.file+' · '+source.location}
@@ -369,9 +438,14 @@ export function AdminApp({settings,locked=false}:{settings:Settings;locked?:bool
                 {correction}
                 {(f.candidates.length>1||!f.row)&&!!f.candidates.length&&<details open={!f.row}>
                   <summary>연결 후보 {f.candidates.length}건</summary>{f.candidates.map(c=><div className="candidate" key={c.row.id}>
-                    <span>{c.row.merchantName} · {c.row.paidOn} · {won(c.row.total)}<small>{c.row.voucherNo} · {c.row.tax?.lineNo??c.row.cost?.lineNo} · {c.signs.join(', ')}</small></span>
+                    <span>{c.row.merchantName||'거래처 미확인'} · {c.row.paidOn||'결제일 미확인'} · {won(c.row.total)}
+                      <small>{c.row.voucherNo} · {c.row.tax?.lineNo??c.row.cost?.lineNo??'행 미확인'}</small>
+                      <small>과세 {won(c.row.taxableSupply)} · 부가세 {won(c.row.vat)}</small>
+                      <small>연결 단서 · {c.signs.join(', ')||'없음'}{c.conflict?' · 사업자번호 다름':''}</small>
+                    </span>
                     <button className="btn" disabled={busy||loading||!!editing} onClick={()=>{
-                      setScans(prev=>prev.map(s=>s===source?{...source,selectedId:c.row.id}:s));show('전체');identify([])
+                      revised.current=selected
+                      setScans(prev=>prev.map(s=>s===source?{...source,selectedId:c.row.id}:s));select(selected);identify([])
                     }}>이 거래 선택</button></div>)}</details>}
               </>}
               </div>

@@ -65,13 +65,14 @@ export function InfoFields({value,change,admin=false}:{value:Evidence&{merchantN
 export function Month({month,set}:{month:string;set:(m:string)=>void}){
   return <label className="month"><span>조회 월</span><input type="month" value={month} onChange={e=>{if(e.target.value)set(e.target.value)}}/></label>
 }
-export function Exports({month,department,employeeNo}:{month:string;department?:string;employeeNo?:string}){
+export function Exports({month,department,employeeNo,query,scope}:{month:string;department?:string;employeeNo?:string;query?:string;scope?:string}){
   const [error,fail]=useState('')
   const [pending,wait]=useState('')
-  const parameters=new URLSearchParams({month})
+  const parameters=new URLSearchParams(query??{month})
+  if(scope)parameters.set('scope',scope)
   if(department)parameters.set('department',department)
   if(employeeNo)parameters.set('employeeNo',employeeNo)
-  useEffect(()=>fail(''),[month,employeeNo,department])
+  useEffect(()=>fail(''),[month,employeeNo,department,query,scope])
   async function download(name:string){
     if(pending)return
     wait(name);fail('')
@@ -83,7 +84,7 @@ export function Exports({month,department,employeeNo}:{month:string;department?:
       }
       const url=URL.createObjectURL(data)
       const link=document.createElement('a')
-      link.download=name+'-'+month+'.xlsx'
+      link.download=[name,parameters.get('month')??[parameters.get('from'),parameters.get('to')].join('_'),scope].filter(Boolean).join('-')+'.xlsx'
       link.href=url
       document.body.append(link)
       link.click()

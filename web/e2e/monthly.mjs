@@ -21,7 +21,7 @@ let simulateEdit=false
 const button=name=>page.getByRole('button',{name,exact:true})
 const table=name=>page.getByRole('table',{name,exact:true})
 const field=name=>page.getByLabel(name,{exact:true})
-const see=text=>page.getByText(text,{exact:true}).first().waitFor()
+const see=text=>page.getByText(text,{exact:true}).filter({visible:true}).first().waitFor()
 const params=url=>Object.fromEntries(new URL(url).searchParams)
 const queries=[]
 
@@ -67,6 +67,7 @@ async function report(expected,rows,total,expense){
   for(const row of rows)assert.ok((await table('영수증 명세').getByRole('row',{name:new RegExp(row.merchantName)}).innerText()).includes(row.paidOn))
 }
 async function exportsFor(filters,receipts){
+  filters={...filters,scope:'current'}
   for(const [name,sheet] of [['내역 엑셀','영수증'],['ERP 양식 26열','상세']]){
     const link=page.getByRole('link',{name,exact:true})
     assert.deepEqual(params(new URL(await link.getAttribute('href'),host)),filters)

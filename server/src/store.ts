@@ -4,6 +4,7 @@ import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { ValidationError } from './domain.ts'
 import type { Companion, ErpVoucherDraft, ReceiptDraft } from './domain.ts'
+import { normalizeEmployeeNo } from './normalize.ts'
 import {
   judgeReceiptDuplicate,
   type ReceiptDuplicateCandidate,
@@ -74,7 +75,17 @@ export type ReceiptFilters = {
   month: string | null
   employeeNo: string | null
   department: string | null
+  employeeName?: string | null
+  from?: string | null
+  to?: string | null
+  projectId?: string | null
+  participant?: string | null
+  member?: string | null
+  status?: string | null
 }
+
+export const UNASSIGNED_PROJECT_FILTER = '__unassigned__'
+export const IMPOSSIBLE_PROJECT_FILTER = '__no_project_match__'
 
 export type ErpVoucher = ErpVoucherDraft
 
@@ -480,11 +491,50 @@ export class SqliteStore {
       clauses.push('department = ?')
       values.push(filters.department)
     }
+    if (filters.from) {
+      clauses.push('paid_on >= ?')
+      values.push(filters.from)
+    }
+    if (filters.to) {
+      clauses.push('paid_on <= ?')
+      values.push(filters.to)
+    }
+    if (filters.projectId === UNASSIGNED_PROJECT_FILTER) {
+      clauses.push('project_id IS NULL')
+    } else if (filters.projectId === IMPOSSIBLE_PROJECT_FILTER) {
+      clauses.push('1 = 0')
+    } else if (filters.projectId) {
+      clauses.push('project_id = ?')
+      values.push(filters.projectId)
+    }
     const where = clauses.length ? `WHERE ${clauses.join(' AND ')}` : ''
     const rows = this.db
       .prepare(`${selectReceipt} ${where} ORDER BY paid_on DESC, created_at DESC, id DESC`)
       .all(...values) as DbRow[]
-    return rows.map((row) => this.mapReceipt(row))
+    let receipts = rows.map((row) => this.mapReceipt(row))
+    if (filters.employeeName) {
+      const needle = filters.employeeName.trim().toLocaleLowerCase('ko-KR')
+      receipts = receipts.filter((receipt) => receipt.employeeName.toLocaleLowerCase('ko-KR').includes(needle))
+    }
+    if (filters.participant) {
+      const wanted = normalizeEmployeeNo(filters.participant)
+      receipts = receipts.filter((receipt) =>
+        receipt.companions.some(
+          (companion) => companion.type === 'internal' && companion.normalizedEmployeeNo === wanted,
+        ),
+      )
+    }
+    if (filters.member) {
+      const wanted = normalizeEmployeeNo(filters.member)
+      receipts = receipts.filter(
+        (receipt) =>
+          receipt.employeeNormalized === wanted ||
+          receipt.companions.some(
+            (companion) => companion.type === 'internal' && companion.normalizedEmployeeNo === wanted,
+          ),
+      )
+    }
+    return receipts
   }
 
   // Re-read the version after obtaining the write lock. No request body read occurs inside the transaction.

@@ -31,7 +31,9 @@ export function enswerData(user:Identity,store:SqliteStore,lookup:LookupCatalog,
       const rows=store.listReceipts({month:filters.month??null,employeeNo:own??employeeNo,department:filters.department??null})
       return rows.filter(r=>(!own||r.employeeNormalized===own)&&r.duplicateState!=='suspect'&&r.settlementEligible!==false).map(r=>({
         id:r.id,employeeNo:r.employeeNo,employeeName:r.employeeName,department:r.department,
-        paidOn:r.paidOn,projectId:r.projectId,purposeAccount:r.purposeAccount,
+        paidOn:r.paidOn,projectId:r.projectId,projectName:r.projectId?lookup.findProject(r.projectId)?.name??r.projectId:'프로젝트 미지정',
+        purposeAccount:r.purposeAccount,settlementEligible:r.settlementEligible,
+        duplicateState:r.duplicateState,duplicateResolution:r.duplicateResolution,
         total:r.total,taxableSupply:r.taxableSupply,exempt:r.exempt,vat:r.vat,expenseAmount:r.expenseAmount,
         workflow:{state:r.workflow.state}
       }))

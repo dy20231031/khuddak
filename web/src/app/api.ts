@@ -5,7 +5,7 @@ export type Employee={employeeNo:string;name:string;department:string}
 export type User=({role:'employee'}&Employee)|{role:'admin'}
 export type Account={account:string;name:string;subAccounts:{subAccount:string;name:string}[]}
 export type Project={id:string;name:string;active:boolean}
-export type Companion={type:'internal';employeeNo:string;name?:string}|{type:'external';name:string}
+export type Companion={type:'internal';employeeNo:string;name?:string;department?:string}|{type:'external';name:string}
 export type Draft=Evidence & {employeeNo:string;merchantName:string;purposeAccount:string|null;purposeSubAccount:string|null;projectId:string|null;companions:Companion[]}
 export type Workflow={state:'submitted'|'returned'|'approved';reason:string|null;version:number;updatedAt:string|null}
 export type Receipt=Draft&{id:string;employeeName:string;department:string;totalCompanions:number;expenseAmount:number|null;image?:{url:string;mime:string};workflow?:Workflow;duplicateState?:'none'|'suspect'|'confirmed';duplicateOf?:string|null;settlementEligible?:boolean;duplicateResolution?:'distinct'|'duplicate'|null}
@@ -13,7 +13,12 @@ export type Settings={reviewModel?:import('./Connections').Engine;profile?:strin
 export const stateNames={submitted:'제출 완료',returned:'보완 요청',approved:'승인 완료'} as const
 export const stateName=(r:Receipt)=>stateNames[r.workflow?.state??'submitted']
 export type Aggregate={count:number;totalAmount:number;expenseAmount:number;missingTotalCount:number;missingExpenseCount:number}
-export type Summary={total:Aggregate & {receiptCount:number}; byEmployee:(Employee&Aggregate&{employeeName:string})[];byDepartment:(Aggregate&{department:string})[]}
+type AmountTotals=Omit<Aggregate,'count'>&{receiptCount:number}
+export type Summary={total:AmountTotals; byEmployee:(Omit<Employee,'name'>&Aggregate&{employeeName:string})[];byDepartment:(Aggregate&{department:string})[]
+  statusCounts?:Record<string,number>;settlement?:AmountTotals;byStatus?:Record<string,Aggregate>
+  byProject?:(Aggregate&{projectId:string|null;projectName:string})[]
+  participations?:(Aggregate&{employeeName:string;employeeNo:string;department:string})[]
+}
 export type Decision={ref:string;confirmed:boolean;stamp:string|null}
 export const won=(n:number|null|undefined)=>n==null?'미확인':n.toLocaleString('ko-KR')+'원'
 export function monthNow(){
