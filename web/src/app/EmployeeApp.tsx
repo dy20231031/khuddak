@@ -108,7 +108,7 @@ export function EmployeeApp({user,settings,logout}:{user:Employee;settings:Setti
   const selectedAccount=accounts.find(a=>a.account===draft.purposeAccount)
   const available=people.filter(p=>p.employeeNo!==user.employeeNo&&!draft.companions.some(c=>c.type==='internal'&&c.employeeNo===p.employeeNo)&&
     (p.employeeNo+p.name+p.department).toLowerCase().replace(/[\s-]/g,'').includes(personQuery.toLowerCase().replace(/[\s-]/g,'')))
-  const guard=checkSettlement(draft)
+  const amountCheck=checkSettlement(draft)
   const [paidRows,cachePaid]=useState<Receipt[]>([])
   const [blockedCopy,compareCopy]=useState<Receipt>()
   const paidMonth=draft.paidOn?.slice(0,7)
@@ -348,7 +348,7 @@ export function EmployeeApp({user,settings,logout}:{user:Employee;settings:Setti
       }
       const message=returned?'보완한 영수증을 다시 제출했습니다.':editing?'변경한 내역을 저장했습니다.':'영수증을 등록했습니다.'
       setMonth(draft.paidOn!.slice(0,7));clearFilters();setLoading(true);reload(x=>x+1)
-      reset();go('history');inform(message+(result?.receipt?.duplicateState==='suspect'?' 중복 의심으로 정산에서 제외했습니다. 관리자 확인이 필요합니다.':guard.blocked?' 보완할 항목이 있어 승인 전까지 정산되지 않습니다.':''))
+      reset();go('history');inform(message+(result?.receipt?.duplicateState==='suspect'?' 중복 의심으로 정산에서 제외했습니다. 관리자 확인이 필요합니다.':amountCheck.blocked?' 보완할 항목이 있어 승인 전까지 정산되지 않습니다.':''))
     }catch(e){failedChange(e)}finally{locked.current=false;setWorking(false)}
   }
   async function erase(){
@@ -537,11 +537,11 @@ export function EmployeeApp({user,settings,logout}:{user:Employee;settings:Setti
           <div className="actions">{draft.companions.map((c,i)=><button className="btn" key={i} onClick={()=>patch({companions:draft.companions.filter((_,j)=>j!==i)})}>
             {c.type==='internal'?'내부':'외부'} · {c.name}<Icon name="close" size={16}/></button>)}</div>
           {comparison}
-          {guard.blocked&&!approved&&<div className="settlement-error" role="alert"><b>보완 대상 · 현재 상태에서는 승인할 수 없습니다.</b>
-            {guard.issues.map(issue=><p key={issue}>{issue}</p>)}<p>원본을 확인해 수정하거나 보완 대상으로 저장하세요. 정산에서는 제외됩니다.</p></div>}
-          {guard.needsReview&&!approved&&<p className="review-partial">미표시 항목은 추정하지 않고 빈칸으로 유지합니다. 관리자 원본 확인 후 승인할 수 있습니다.</p>}
+          {amountCheck.blocked&&!approved&&<div className="settlement-error" role="alert"><b>보완 대상 · 현재 상태에서는 승인할 수 없습니다.</b>
+            {amountCheck.issues.map(issue=><p key={issue}>{issue}</p>)}<p>원본을 확인해 수정하거나 보완 대상으로 저장하세요. 정산에서는 제외됩니다.</p></div>}
+          {amountCheck.needsReview&&!approved&&<p className="review-partial">미표시 항목은 추정하지 않고 빈칸으로 유지합니다. 관리자 원본 확인 후 승인할 수 있습니다.</p>}
           </fieldset>
-          {!approved&&<label className="check"><input type="checkbox" checked={approval} onChange={e=>approve(e.target.checked)}/>{guard.blocked?'미확인 내용을 보완 대상으로 저장합니다.':'원본과 결제금액, 사용 정보를 확인했습니다.'}</label>}
+          {!approved&&<label className="check"><input type="checkbox" checked={approval} onChange={e=>approve(e.target.checked)}/>{amountCheck.blocked?'미확인 내용을 보완 대상으로 저장합니다.':'원본과 결제금액, 사용 정보를 확인했습니다.'}</label>}
           <div className="actions between"><button disabled={working||reading} className="btn" onClick={()=>go('amount')}>금액 확인</button>
             {!approved&&<button disabled={working||reading||!approval||conflict} className="btn primary" onClick={save}><Icon name="check"/>{working?'저장 결과 확인 중…':returned?'보완 후 재제출':editing?'수정 저장':'등록 완료'}</button>}</div>
         </>}
