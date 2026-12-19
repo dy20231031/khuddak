@@ -54,7 +54,7 @@ export function employees(input:unknown):Employee[]{
     if(depth>24)invalid()
     if(Array.isArray(value)){for(const child of value)visit(child,path,depth+1);return}
     const item=row(value)
-    const name=first(item,['department_name','departmentName','dept_name','deptName','department','dept','name','부서명'])
+    const name=first(item,['department_name','departmentName','dept_name','deptName','DeptName','department','dept','name','부서명'])
     const next=name==null?path:[...path,label(name)]
     const members=first(item,staffFields)
     const children=first(item,[...groupFields,'org_chart','orgChart','tree','data','items','organization','root'])
@@ -63,7 +63,8 @@ export function employees(input:unknown):Employee[]{
       if(!Array.isArray(members)||!next.length)invalid()
       for(const member of members){
         const person=typeof member==='string'?{name:member}:row(member)
-        const name=label(first(person,['name','employee_name','employeeName','이름']))
+        // The organizer's /org-chart returns DeptName/children and employees:[{EmpName}].
+        const name=label(first(person,['name','employee_name','employeeName','EmpName','이름']))
         const department=next.join(' / ')
         const ref=first(person,['employeeNo','employee_no','id','emp_no'])
         // Directory IDs are only for selecting companions. Never provision login identities.
@@ -82,9 +83,14 @@ export function projects(input:unknown):Project[]{
   if(items.length>10)invalid()
   return unique(items.map(value=>{
     const p=row(value)
-    const id=label(first(p,['project_no','projectNo','project_number','projectNumber','project_id','projectId','project_code','projectCode','project_num','prj_no','number','code','id','프로젝트번호']),64)
-    const name=label(first(p,['project_name','projectName','prj_name','name','title','프로젝트명']))
-    return {id,name,active:p.active!==false && p.is_active!==false}
+    const id=label(first(p,['PJTNo','pjtNo','PJT_NO','project_no','projectNo','project_number','projectNumber','project_id','projectId','project_code','projectCode','project_num','prj_no','number','code','id','프로젝트번호']),64)
+    const name=label(first(p,['PJTName','pjtName','PJT_NAME','project_name','projectName','prj_name','name','title','프로젝트명']))
+    // The organizer's /projects/search returns ISComplete as "0"/"1".
+    const complete=first(p,['ISComplete','isComplete','is_complete','completed','complete'])
+    const active=complete==null
+      ? p.active!==false && p.is_active!==false && p.isActive!==false
+      : !['1','y','yes','true','complete','completed','done','완료'].includes(String(complete).trim().toLowerCase())
+    return {id,name,active}
   }),p=>p.id)
 }
 export function accounts(input:unknown):Account[]{

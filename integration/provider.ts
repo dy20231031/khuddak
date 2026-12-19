@@ -19,9 +19,22 @@ function amounts(input:Record<string,unknown>):Amounts {
 }
 function readResult(content:string):Output {
   const value=JSON.parse(content.trim().replace(/^```(?:json)?\s*|\s*```$/g,''))
-  if(!value||!['balanced','inconsistent','missing'].includes(value.status)||
-     !Array.isArray(value.inspect)||!value.inspect.every((k:Key)=>keys.includes(k)))throw new Error()
-  return {status:value.status,inspect:[...new Set<Key>(value.inspect)]}
+  if(!value||!['balanced','inconsistent','missing'].includes(value.status)||!Array.isArray(value.inspect))throw new Error()
+  // qwen3.5:27b may return rich objects such as {key:'total',receipt:16000,erp:16000}
+  // despite the string-array schema. Accept both forms without trusting unknown keys.
+  const entries=value.inspect.map((item:unknown)=>{
+    if(typeof item==='string')return keys.includes(item as Key)?{key:item as Key}:null
+    if(!item||typeof item!=='object'||Array.isArray(item))return null
+    const record=item as Record<string,unknown>
+    if(typeof record.key!=='string'||!keys.includes(record.key as Key))return null
+    return {key:record.key as Key,receipt:record.receipt,erp:record.erp}
+  })
+  if(entries.some((entry:unknown)=>entry===null))throw new Error()
+  const inspect=entries as {key:Key;receipt?:unknown;erp?:unknown}[]
+  const changed=inspect.filter(item=>
+    typeof item.receipt==='number'&&typeof item.erp==='number'&&item.receipt!==item.erp).map(item=>item.key)
+  const keysToCheck=value.status==='inconsistent'&&changed.length?changed:inspect.map(item=>item.key)
+  return {status:value.status,inspect:[...new Set<Key>(keysToCheck)]}
 }
 
 export function provider(options:Options={}) {

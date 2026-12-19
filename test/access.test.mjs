@@ -172,6 +172,22 @@ test('현장 모델은 명시적으로 설정하고 직접 요청한 비식별 �
   assert.equal(calls,1)
 })
 
+test('현장 모델의 객체형 inspect 응답은 검증된 키만 남기고 실제 차이가 있는 항목을 표시한다',async()=>{
+  const content=JSON.stringify({status:'inconsistent',inspect:[
+    {key:'total',receipt:16000,erp:16000},
+    {key:'taxableSupply',receipt:10000,erp:15000},
+    {key:'exempt',receipt:5000,erp:5000},
+    {key:'vat',receipt:1000,erp:1000},
+  ]})
+  const ai=provider({env:local,send:async()=>Response.json({choices:[{message:{content}}]})})
+  const result=await ai.check(request)
+  assert.deepEqual([result.status,result.inspect],['inconsistent',['taxableSupply']])
+  let calls=0
+  const invalid=provider({env:local,send:async()=>{calls++;return Response.json({choices:[{message:{content:JSON.stringify({status:'balanced',inspect:[{key:'unknown'}]})}}]})}})
+  await assert.rejects(invalid.check(request),{status:503})
+  assert.equal(calls,1)
+})
+
 test('모의 연결 실패·빈 본문·빈 답·시간 초과 시 자동 재시도 없이 입력을 유지한다',async()=>{
   const before=JSON.stringify(request)
   for(const fail of [()=>{throw Error()},()=>new Response(''),()=>Response.json({choices:[{message:{content:''}}]}),

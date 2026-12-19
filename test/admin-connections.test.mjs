@@ -5,6 +5,7 @@ import {tmpdir} from 'node:os'
 import {join} from 'node:path'
 import {randomUUID} from 'node:crypto'
 import {createService} from '../integration/app.ts'
+import {employees,projects} from '../integration/erp-catalog.ts'
 
 const route='/admin/connections'
 const company='https://erp.example.invalid'
@@ -52,6 +53,41 @@ async function setup(t,options={}){
 }
 const connect={action:'connect',key:student}
 const personal={action:'model',kind:'openai',key:privateKey,model:'demo-model',approved:true}
+
+test('주최 측 조직도의 DeptName·children·employees[].EmpName을 읽는다',()=>{
+  const parsed=employees([{DeptSeq:1,UppDeptSeq:0,DeptName:'합성 본부',employees:[],children:[
+    {DeptSeq:2,UppDeptSeq:1,DeptName:'합성팀',employees:[{EmpName:'가상 사원'}],children:[]},
+  ]}])
+  assert.equal(parsed.length,1)
+  assert.equal(parsed[0].name,'가상 사원')
+  assert.equal(parsed[0].department,'합성 본부 / 합성팀')
+  assert.match(parsed[0].employeeNo,/^DIR-/)
+})
+
+test('주최 측 프로젝트의 PJTNo·PJTName·ISComplete를 읽는다',()=>{
+  const parsed=projects({items:[
+    {PJTNo:'2026123456',PJTName:'합성 프로젝트',PJTTypeSeq:1,ISComplete:'0'},
+    {PJTNo:'2026654321',PJTName:'완료 프로젝트',PJTTypeSeq:2,ISComplete:'1'},
+  ]})
+  assert.deepEqual(parsed,[
+    {id:'2026123456',name:'합성 프로젝트',active:true},
+    {id:'2026654321',name:'완료 프로젝트',active:false},
+  ])
+})
+
+test('실제 프로젝트 응답 형식이어도 연결과 검색이 적용된다',async t=>{
+  const {admin,employee}=await setup(t,{handle:(target)=>{
+    if(target.pathname==='/projects/search'&&target.searchParams.get('q')==='실제')
+      return Response.json({items:[{PJTNo:'2026123456',PJTName:'합성 프로젝트',PJTTypeSeq:1,ISComplete:'0'}]})
+  }})
+  const result=await admin(route,{...connect,query:'실제'})
+  assert.equal(result.status,200)
+  assert.equal(result.data.check.applied,true)
+  assert.equal(result.data.check.report.projects.count,1)
+  const found=await employee('/lookups/projects/search',{query:'실제'})
+  assert.equal(found.status,200)
+  assert.deepEqual(found.data.items,[{id:'2026123456',name:'합성 프로젝트',active:true}])
+})
 
 test('관리자 전용 설정은 사원, 타 출처와 미인증 요청을 거절한다',async t=>{
   const {guest,admin,employee,calls}=await setup(t)
