@@ -39,7 +39,7 @@ function ledger(supply){
 const button=(p,name)=>p.getByRole('button',{name,exact:true})
 const click=async(p,name)=>button(p,name).click()
 const field=(p,name)=>p.getByLabel(name,{exact:true})
-const see=async(p,text)=>p.getByText(text,{exact:true}).first().waitFor({state:'visible'})
+const see=async(p,text)=>p.getByText(text,{exact:true}).filter({visible:true}).first().waitFor({state:'visible'})
 async function snapshot(p,name){
   await p.waitForTimeout(100)
   const size=await p.locator('body').evaluate(b=>[b.scrollWidth,document.documentElement.clientWidth])
