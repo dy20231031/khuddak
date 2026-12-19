@@ -1,0 +1,156 @@
+import {useEffect,useRef,useState} from 'react'
+import {api,monthNow,reason,stateName,won,type Aggregate,type Receipt,type Summary} from './api'
+import {Alert,Exports,Flag,Icon,Month} from './common'
+import './monthly.css'
+
+type Scope={department:string;employeeNo:string;reveal:boolean}
+type Data={summary:Summary;items:Receipt[]}
+type Report={month:string;scope:Scope}&({data:Data;error?:never}|{error:string;data?:never})
+type Options={month:string;people:Summary['byEmployee'];teams:Summary['byDepartment']}
+
+function amount(total:number,missing:number,count:number){
+  return count>0&&missing===count?'미확인':won(total)
+}
+
+// The two responses can straddle an edit made on another device.
+function consistent({total}:Summary,items:Receipt[]){
+  return items.length===total.receiptCount&&
+    items.reduce((sum,row)=>sum+(row.total??0),0)===total.totalAmount&&
+    items.reduce((sum,row)=>sum+(row.expenseAmount??0),0)===total.expenseAmount&&
+    items.filter(row=>row.total===null).length===total.missingTotalCount&&
+    items.filter(row=>row.expenseAmount===null).length===total.missingExpenseCount
+}
+
+function GroupAmounts({row}:{row:Aggregate}){
+  return <>
+    <td className="num" data-label="건수">{row.count}건</td>
+    {([['결제 합계',row.totalAmount,row.missingTotalCount],['비용처리 합계',row.expenseAmount,row.missingExpenseCount]] as const)
+      .map(([label,total,missing])=><td key={label} className="num" data-label={label}>
+        {amount(total,missing,row.count)}
+        {missing>0&&missing<row.count&&<small>미확인 {missing}건 제외</small>}
+      </td>)}
+  </>
+}
+
+export function Monthly({month,setMonth}:{month:string;setMonth:(s:string)=>void}){
+  const [scope,setScope]=useState<Scope>({department:'',employeeNo:'',reveal:false})
+  const {department,employeeNo}=scope
+  const [options,setOptions]=useState<Options>()
+  const [report,setReport]=useState<Report>()
+  const details=useRef<HTMLHeadingElement>(null)
+  // A new selection always has a new identity, including A → B → A and manual refresh.
+  const current=report?.month===month&&report.scope===scope?report:undefined
+  const catalog=options?.month===month?options:undefined
+  const people=catalog?.people.filter(p=>!department||p.department===department)??[]
+  const data=current?.data
+  const total=data?.summary.total
+  function select(team='',person='',reveal=false){
+    setScope({department:team,employeeNo:person,reveal})
+  }
+  function changeMonth(value:string){
+    if(value!==month)setOptions(undefined)
+    setMonth(value)
+    select()
+  }
+
+  useEffect(()=>{
+    const controller=new AbortController()
+    const signal=AbortSignal.any([controller.signal,AbortSignal.timeout(15_000)])
+    const query=new URLSearchParams({month})
+    if(scope.department)query.set('department',scope.department)
+    if(scope.employeeNo)query.set('employeeNo',scope.employeeNo)
+    Promise.all([
+      api<Summary>('/summary?'+query,{signal}),
+      api<{items:Receipt[]}>('/receipts?'+query,{signal})
+    ]).then(([summary,{items}])=>{
+      if(controller.signal.aborted)return
+      if(!consistent(summary,items))throw new Error('조회 중에 등록 내역이 바뀌었습니다. 새로고침해 주세요.')
+      if(!scope.department&&!scope.employeeNo){
+        setOptions({month,people:summary.byEmployee,teams:summary.byDepartment})
+      }
+      setReport({month,scope,data:{summary,items}})
+    }).catch(e=>{if(!controller.signal.aborted)setReport({month,scope,error:reason(e)})})
+    return ()=>controller.abort()
+  },[month,scope])
+
+  useEffect(()=>{
+    if(data&&scope.reveal)details.current?.focus()
+  },[data,scope])
+
+  return <section className="monthly block" aria-labelledby="monthly-title">
+    <div className="section-title">
+      <div className="actions"><h2 id="monthly-title">월별 경비 집계</h2>
+        <button className="link" onClick={()=>select(department,employeeNo)}><Icon name="reset"/>새로고침</button>
+      </div>
+      <Exports month={month} department={department} employeeNo={employeeNo}/>
+    </div>
+    <div className="panel monthly-tools">
+      <Month month={month} set={changeMonth}/>
+      <label>부서<select aria-label="부서" value={department} onChange={e=>select(e.target.value)}>
+        <option value="">전체 부서</option>
+        {catalog?.teams.map(d=><option key={d.department}>{d.department}</option>)}
+      </select></label>
+      <label>사원<select aria-label="사원" value={employeeNo} onChange={e=>select(department,e.target.value)}>
+        <option value="">전체 사원</option>
+        {people.map(p=><option key={p.employeeNo} value={p.employeeNo}>{p.employeeName} ({p.employeeNo})</option>)}
+      </select></label>
+      <button className="btn" title="이번 달 전체 부서와 사원으로 초기화" onClick={()=>changeMonth(monthNow())}>필터 초기화</button>
+    </div>
+    {!current&&<p role="status" className="progress">집계와 영수증 명세를 불러오고 있습니다.</p>}
+    <Alert>{current?.error}</Alert>
+    {data&&total&&<>
+      <div className="metrics panel" aria-label="조회 결과">
+        <div><small>등록 내역</small><strong>{total.receiptCount}건</strong></div>
+        <div><small>결제 합계</small><strong>{amount(total.totalAmount,total.missingTotalCount,total.receiptCount)}</strong></div>
+        <div><small>비용처리 합계</small><strong>{amount(total.expenseAmount,total.missingExpenseCount,total.receiptCount)}</strong></div>
+      </div>
+      {(total.missingTotalCount>0||total.missingExpenseCount>0)&&<p className="monthly-missing">
+        <Icon name="warning" size={18}/>총액 미확인 {total.missingTotalCount}건 · 비용 미확인 {total.missingExpenseCount}건은 해당 합계에서 제외합니다.
+      </p>}
+      {total.receiptCount>0&&<div className="monthly-groups">
+        <section className="panel block">
+          <div className="section-title"><h2>부서별</h2>
+            {department&&<button className="link" onClick={()=>select()}>전체 부서 보기</button>}
+          </div>
+          <div className="table-scroll"><table aria-label="부서별 집계">
+            <thead><tr><th>부서 선택</th><th className="num">건수</th><th className="num">결제 합계</th><th className="num">비용처리 합계</th></tr></thead>
+            <tbody>{data.summary.byDepartment.map(d=><tr key={d.department}>
+              <td><button className="link" onClick={()=>select(d.department,'',true)}>{d.department}<Icon name="next" size={16}/></button></td>
+              <GroupAmounts row={d}/>
+            </tr>)}</tbody>
+          </table></div>
+        </section>
+        <section className="panel block">
+          <div className="section-title"><h2>사원별</h2>
+            {employeeNo&&<button className="link" onClick={()=>select(department)}>전체 사원 보기</button>}
+          </div>
+          <div className="table-scroll"><table aria-label="사원별 집계">
+            <thead><tr><th>이름 · 사번</th><th>소속</th><th className="num">건수</th><th className="num">총액</th><th className="num">비용처리 금액</th></tr></thead>
+            <tbody>{data.summary.byEmployee.map(p=><tr key={p.employeeNo}>
+              <td><button className="link" onClick={()=>select(department,p.employeeNo,true)}>{p.employeeName} · {p.employeeNo}<Icon name="next" size={16}/></button></td>
+              <td data-label="소속">{p.department}</td><GroupAmounts row={p}/>
+            </tr>)}</tbody>
+          </table></div>
+        </section>
+      </div>}
+      <section className="panel block monthly-details">
+        <div className="section-title">
+          <h2 ref={details} tabIndex={-1}>영수증 명세</h2>
+          <small>{[month,department,people.find(p=>p.employeeNo===employeeNo)?.employeeName,employeeNo,total.receiptCount+'건'].filter(Boolean).join(' · ')}</small>
+        </div>
+        {!data.items.length?<p className="hint">{department||employeeNo?'조건에 맞는 영수증이 없습니다.':'선택한 월에 등록된 내역이 없습니다.'}</p>:
+          <div className="table-scroll"><table aria-label="영수증 명세">
+            <thead><tr><th>거래처</th><th>결제일</th><th>사원</th><th>부서</th>
+              <th className="num">총액</th><th className="num">비용처리 금액</th><th>상태</th></tr></thead>
+            <tbody>{data.items.map(r=><tr key={r.id}>
+              <td><strong>{r.merchantName}</strong></td><td data-label="결제일">{r.paidOn}</td>
+              <td data-label="사원">{r.employeeName}<small>{r.employeeNo}</small></td><td data-label="부서">{r.department}</td>
+              <td data-label="총액" className="num">{won(r.total)}</td>
+              <td data-label="비용처리 금액" className="num">{won(r.expenseAmount)}</td>
+              <td data-label="상태"><Flag value={stateName(r)}/></td>
+            </tr>)}</tbody>
+          </table></div>}
+      </section>
+    </>}
+  </section>
+}

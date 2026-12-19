@@ -69,11 +69,48 @@ function Login({enter}:{enter:(u:User)=>void}){
   </main>
 }
 
+function Renew({user,resume,clear}:{user:User;resume:()=>void;clear:()=>void}){
+  const [code,input]=useState('')
+  const [error,fail]=useState('')
+  const [pending,setPending]=useState(false)
+  async function submit(e:FormEvent){
+    e.preventDefault()
+    if(pending)return
+    setPending(true);fail('')
+    try{
+      const response=await api<{user:User}>('/session',post({role:user.role,code,
+        ...(user.role==='employee'?{employeeNo:user.employeeNo}:{})}))
+      if(response.user.role!==user.role||(user.role==='employee'&&
+        (response.user.role!=='employee'||response.user.employeeNo!==user.employeeNo))){clear();return}
+      resume()
+    }catch(e){fail(reason(e));input('')}
+    finally{setPending(false)}
+  }
+  return <main className="entry-page"><header className="appbar"><Brand/></header>
+    <form className="panel login block" onSubmit={submit}>
+      <h1>다시 로그인</h1>
+      <p>연결된 세션이 만료됐습니다. 이전 계정의 접근 코드를 입력하면 작성 중인 내용으로 돌아갑니다.</p>
+      <label>기존 계정 접근 코드<input type="password" autoFocus required autoComplete="current-password"
+        value={code} onChange={e=>input(e.target.value)}/></label>
+      <Alert>{error}</Alert>
+      <button className="btn primary" type="submit" disabled={pending}>이어서 작성</button>
+      <button className="link" type="button" disabled={pending} onClick={()=>{
+        if(confirm('저장하지 않은 입력을 지우고 처음으로 돌아갈까요?'))clear()
+      }}>입력 지우고 처음으로</button>
+    </form>
+  </main>
+}
+
 function App(){
   const [user,setUser]=useState<User|null>()
   const [settings,configure]=useState<Settings>()
   const [error,setError]=useState('')
   const [tries,retry]=useState(0)
+  const [expired,lock]=useState(false)
+  const [warning,warn]=useState('')
+  function clear(){
+    setUser(null);configure(undefined);setError('');lock(false);warn('')
+  }
   useEffect(()=>{
     let live=true
     api<{user:User|null}>('/session').then(x=>{if(live)setUser(x.user)}).catch(e=>setError(reason(e)))
@@ -82,31 +119,42 @@ function App(){
   useEffect(()=>{
     if(!user)return
     let live=true
-    api<Settings>('/settings').then(x=>{if(live)configure(x)}).catch(e=>setError(reason(e)))
+    const expire=()=>{
+      if(!live)return
+      for(const d of document.querySelectorAll('dialog[open]'))d.dispatchEvent(new Event('cancel',{cancelable:true}))
+      lock(true)
+    }
+    window.addEventListener('khuddak:expired',expire)
+    api<Settings>('/settings').then(x=>{if(live)configure(x)}).catch(e=>{if(live)setError(reason(e))})
     const check=()=>{void api<{user:User|null}>('/session').then(r=>{
-      if(live&&JSON.stringify(r.user)!==JSON.stringify(user)){configure(undefined);setUser(null)}
+      if(!live)return
+      if(!r.user){expire();return}
+      if(JSON.stringify(r.user)!==JSON.stringify(user))clear()
     }).catch(()=>{})}
     window.addEventListener('focus',check)
-    return ()=>{live=false;window.removeEventListener('focus',check)}
+    return ()=>{live=false;window.removeEventListener('focus',check);window.removeEventListener('khuddak:expired',expire)}
   },[user,tries])
   async function logout(){
     try{
       await api('/session',{method:'DELETE'})
-      setUser(null);configure(undefined);setError('')
-    }catch(e){setError(reason(e))}
+      clear()
+    }catch(e){warn('로그아웃을 확인할 수 없습니다. 네트워크 연결 후 다시 시도하세요.')}
   }
   if(error)return <main className="login block"><Alert>{error}</Alert><button className="btn" onClick={()=>{setError('');retry(n=>n+1)}}>다시 연결</button></main>
   if(user===null)return <Login enter={setUser}/>
   if(!user||!settings)return <main className="login" role="status">업무 화면을 준비하고 있습니다.</main>
-  return <div className="workspace">
+  return <>
+  {expired&&<Renew user={user} resume={()=>{lock(false);warn('로그인했습니다. 입력 내용을 확인하고 이전 작업을 다시 실행하세요.')}} clear={clear}/>}
+  <div className="workspace" hidden={expired} inert={expired}>
     <header className="appbar"><Brand/><div className="splitter"/><strong>{user.role==='employee'?'사원':'관리자'}</strong>
       <div className="right"><small>{user.role==='employee'?user.name+' · '+user.department:'재무 검토'} · 합성 사원</small>
       <button className="link" onClick={logout}><Icon name="logout" size={18}/>로그아웃</button></div>
     </header>
     <main className="page">
+      {warning&&<div className="actions"><Alert>{warning}</Alert><button className="link" onClick={()=>warn('')}>알림 닫기</button></div>}
       {settings.profile==='submission'&&<Alert>합성 자료 전용 · 실제 영수증과 개인정보를 업로드하지 마세요.</Alert>}
       {user.role==='employee'?<EmployeeApp user={user} settings={settings}/>:<AdminApp settings={settings}/>}
     </main>
-  </div>
+  </div></>
 }
 createRoot(document.getElementById('root')!).render(<App/>)

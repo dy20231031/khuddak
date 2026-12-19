@@ -82,3 +82,5 @@
   .kd-panel { padding: 24px; }
   .kd-mobile button:not(.kd-row) { min-height: 38px; padding-block: 6px; }
 }
+.kd-mobile .kd-alternatives{display:grid;grid-template-columns:1fr 1fr;gap:12px;margin-top:12px}
+.kd-mobile .kd-reason{font-size:14px;line-height:21px;color:#8a4009;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:100%}

@@ -6,6 +6,7 @@ export type EmployeeReceipt = {
   merchant: string | null
   paidOn: string | null
   total: number | null
+  reason?: string | null
   status: '확인 필요' | '보완 요청' | '등록 완료' | '제출 완료' | '승인 완료'
 }
 
@@ -32,6 +33,7 @@ export function ReceiptCard({ receipt, onSelect }: {
     <span className="kd-stack">
       <strong>{receipt.merchant || '거래처 미확인'}</strong>
       <small>{receipt.paidOn || '결제일 미확인'}</small>
+      {receipt.reason&&<small className="kd-reason">{receipt.reason}</small>}
     </span>
     <span className="kd-stack kd-right">
       <strong>{won(receipt.total)}</strong>
@@ -46,26 +48,33 @@ export type HomeProps = {
   pending: readonly EmployeeReceipt[]
   month: { label: string; count: number; total: number | null }
   onCapture: () => void
+  onAlbum?: () => void
+  onManual?: () => void
   onSelect: (id: string) => void
   onHistory: () => void
   sample?: boolean
   priority?: 'capture' | 'review'
 }
 
-export function EmployeeHome({ pending, month, onCapture, onSelect, onHistory, sample, priority = 'capture' }: HomeProps) {
-  const capture = <button type="button" className="kd-primary" onClick={onCapture}>
+export function EmployeeHome({ pending, month, onCapture, onAlbum, onManual, onSelect, onHistory, sample, priority = 'capture' }: HomeProps) {
+  const capture = <><button type="button" className="kd-primary" onClick={onCapture}>
     <Icon name="camera" />영수증 촬영하기
   </button>
+    {(onAlbum||onManual)&&<div className="kd-alternatives">
+      {onAlbum&&<button type="button" className="kd-secondary" onClick={onAlbum}>앨범에서 선택</button>}
+      {onManual&&<button type="button" className="kd-secondary" onClick={onManual}>직접 입력</button>}
+    </div>}
+  </>
   return <div className="kd-mobile">
     <div className="kd-brand"><Icon name="receipt" />후딱 {sample && <small>합성 데이터</small>}</div>
     <h1>내 영수증</h1>
     {priority === 'capture' && capture}
-    <section className="kd-panel">
+    {(pending.length>0||!onManual)&&<section className="kd-panel">
       <h2>확인할 영수증 <span>{pending.length}건</span></h2>
       {pending.length ? pending.map(item =>
         <ReceiptCard key={item.id} receipt={item} onSelect={onSelect} />
       ) : <p className="kd-empty"><Icon name="check" />확인할 영수증이 없어요.</p>}
-    </section>
+    </section>}
     {priority === 'review' && capture}
     <section className="kd-panel">
       <h2>{month.label} 등록 내역</h2>

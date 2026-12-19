@@ -21,6 +21,13 @@ export function monthNow(){
   return [date.getFullYear(),String(date.getMonth()+1).padStart(2,'0')].join('-')
 }
 export const reason=(e:unknown)=>e instanceof Error?e.message:'작업을 완료하지 못했습니다.'
+export class ApiError extends Error{
+  readonly code:string
+  constructor(code:string,message:string){
+    super(message)
+    this.code=code
+  }
+}
 export const post=(body:unknown,method='POST'):RequestInit=>({method,headers:{'Content-Type':'application/json'},body:JSON.stringify(body)})
 export async function checked(path:string,init:RequestInit={}) {
   let response:Response
@@ -31,7 +38,8 @@ export async function checked(path:string,init:RequestInit={}) {
   }
   if(!response.ok){
     const details=await response.json().catch(()=>null)
-    throw new Error(details?.error?.message??'요청을 처리하지 못했습니다. 다시 확인하세요.')
+    if(response.status===401&&path!=='/session')window.dispatchEvent(new Event('khuddak:expired'))
+    throw new ApiError(details?.error?.code??'REQUEST',details?.error?.message??'요청을 처리하지 못했습니다. 다시 확인하세요.')
   }
   return response
 }

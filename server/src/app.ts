@@ -279,6 +279,9 @@ function receiptRequestHash(metadata: unknown, imageData: Buffer | null): string
 }
 
 function summaryRows(summary: Summary): CellValue[][] {
+  // No rows has a zero total. A non-empty group without readable amounts has no numeric total.
+  const shown = (count: number, missing: number, amount: number) =>
+    count > 0 && missing === count ? null : amount
   const header: CellValue[] = [
     '구분',
     '건수',
@@ -298,8 +301,8 @@ function summaryRows(summary: Summary): CellValue[][] {
       '',
       '',
       '',
-      summary.total.totalAmount,
-      summary.total.expenseAmount,
+      shown(summary.total.receiptCount, summary.total.missingTotalCount, summary.total.totalAmount),
+      shown(summary.total.receiptCount, summary.total.missingExpenseCount, summary.total.expenseAmount),
       summary.total.missingTotalCount,
       summary.total.missingExpenseCount,
     ],
@@ -311,8 +314,8 @@ function summaryRows(summary: Summary): CellValue[][] {
       employee.employeeNo,
       employee.employeeName,
       employee.department,
-      employee.totalAmount,
-      employee.expenseAmount,
+      shown(employee.count, employee.missingTotalCount, employee.totalAmount),
+      shown(employee.count, employee.missingExpenseCount, employee.expenseAmount),
       employee.missingTotalCount,
       employee.missingExpenseCount,
     ])
@@ -324,8 +327,8 @@ function summaryRows(summary: Summary): CellValue[][] {
       '',
       '',
       department.department,
-      department.totalAmount,
-      department.expenseAmount,
+      shown(department.count, department.missingTotalCount, department.totalAmount),
+      shown(department.count, department.missingExpenseCount, department.expenseAmount),
       department.missingTotalCount,
       department.missingExpenseCount,
     ])
