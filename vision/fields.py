@@ -261,14 +261,20 @@ def header_registration(rows, approval):
     context = compact(' '.join([*prior, row_text(rows[index])]))
     if CARD.search(context) or OTHER_NUMBER.search(context) or re.search('번호|결제|거래일|적립|회원|주문', context):
         return None
-    if not any(MERCHANT.match(t) or re.search(r'\(주\)|㈜|주식회사|유한회사|(?:마트|지점|편의점|식당|주유소|약국)$', t)
-               for t in prior):
+    if not any(MERCHANT.match(t) or re.search(
+            r'\(주\)|㈜|주식회사|유한회사|(?:마트|지점|편의점|식당|주유소|약국)$|[가-힣][가-힣A-Za-z ]{2,20}점(?:\s|\d|$)', t)
+            for t in prior):
         return None
     for following in rows[index+1:index+3]:
         address = row_text(following)
         if not re.search(r'[가-힣]{1,8}(?:시|구|군|동|읍|면|대로|로|길)(?=[\s\d])', address):
             continue
-        if not re.search(r'\d', address) or OTHER_NUMBER.search(compact(address)) or parse_date(address):
+        if OTHER_NUMBER.search(compact(address)) or parse_date(address):
+            continue
+        # A city and district may appear on a separate line above a street
+        # number. A generic phrase ending in '시' is not a postal address.
+        district = re.search(r'[가-힣]{1,6}(?:시|도|군|구|읍|면|동)\s*[가-힣]{1,7}(?:시|군|구|읍|면|동|대로|로|길)', address)
+        if not (re.search(r'\d', address) or district or locate_city(address)):
             continue
         return f'{digits[:3]}-{digits[3:5]}-{digits[5:]}'
     return None
