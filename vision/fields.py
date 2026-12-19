@@ -182,11 +182,15 @@ def merchant_name(rows):
 
 
 def locate_city(text):
-    m = re.search(r'(서울|부산|인천|대구|광주|대전|울산|세종)(?:특별자치시|특별시|광역시|시|\s)', text)
+    # OCR often joins the province and city. Do not treat "결제일시" or a shop name as a city.
+    line = normalize("NFKC", text).strip()
+    line = re.sub(r'^(?:(?:사업장|가맹점|매장)?주소|소재지)\s*:?\s*', '', line)
+    line = re.sub(r'^(?:경기도|강원(?:특별자치)?도|충청[남북]도|경상[남북]도|전라[남북]도|전북특별자치도|제주특별자치도)\s*', '', line)
+    m = re.search(r'(?:^|\s)(서울|부산|인천|대구|광주|대전|울산|세종)(?:특별자치시|특별시|광역시|시(?=\s|[가-힣]+구|$)|\s+(?=[가-힣]+[구군]))', line)
     if m:
         return m[1] + '시'
-    m = re.search(r'(?:^|\s|도|주소:)([가-힣]{2,5}시)(?=\s|[가-힣]+구)', text)
-    return m[1] if m and '일시' not in m[1] else None
+    m = re.search(r'(?:^|\s)([가-힣]{2,4}?시)(?=\s|[가-힣]{1,5}구|$)', line)
+    return m[1] if m and not re.search('일시|결제시|승인시|주문시|안내시|사용시|표시|구매시', m[1]) else None
 
 
 def recover_labels(image, words, read_line):

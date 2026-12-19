@@ -173,7 +173,6 @@ summary{cursor:pointer;color:var(--main);font-size:16px;font-weight:600}
   .original{display:grid;grid-template-columns:auto 1fr;align-items:center}
   .original .section-title,.original .identity{grid-column:1/-1}
   .original img{width:120px;height:100px}
-  .original img:hover{width:100%;height:auto;max-height:70vh;grid-column:1/-1}
   .original .empty{min-height:72px}
   .wide-table{display:none}
   .kd-mobile.small-list{display:block;width:100%;padding:0;background:transparent}
@@ -239,6 +238,9 @@ summary{cursor:pointer;color:var(--main);font-size:16px;font-weight:600}
   .compare td:nth-child(2)::before{content:"영수증"}.compare td:nth-child(3)::before{content:"ERP"}
   .compare td:nth-child(4)::before{content:"차액"}.compare td:nth-child(5)::before{content:"전표행"}
 }
+.wide-table,.table-scroll{max-height:65vh;overflow:auto}
+.wide-table thead th,.table-scroll thead th{position:sticky;top:0;z-index:1;background:#f5f8fe}
+.zoom-photo{display:block;width:100%;border:0;background:transparent;padding:0;cursor:zoom-in}
 .workflow-log {border-top:1px solid #BFD3F6;padding-top:14px;overflow-wrap:anywhere}
 .workflow-log summary {color:#003B90;font-weight:600;cursor:pointer}
 .workflow-log ol {margin:12px 0 0;padding:0;list-style:none;counter-reset:steps}

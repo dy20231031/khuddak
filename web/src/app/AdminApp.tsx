@@ -25,7 +25,9 @@ function queryText(f:Finding){
 type PanelProps={status:Status;rows:ReturnType<typeof compareRows>;reasons:string[];confirmed:boolean;busy:boolean;onConfirm:()=>void}
 function ComparePanel({status,rows,reasons,confirmed,busy,onConfirm}:PanelProps){
   return <section className="compare block">
-    <div className="section-title"><h3>항목별 대조</h3><small>차액은 ERP에서 영수증을 뺀 값입니다.</small></div>
+    <div className="section-title"><h3>항목별 대조</h3>
+      <button className={confirmed?'btn':'btn primary'} disabled={busy} onClick={onConfirm}><Icon name="check"/>{confirmed?'검토 취소':'검토 완료'}</button></div>
+    <small>차액은 ERP에서 영수증을 뺀 값입니다.</small>
     <div className="table-scroll"><table><thead><tr><th>항목</th><th>영수증</th><th>ERP</th><th>차액</th><th>전표행</th></tr></thead>
       <tbody>{rows.map(r=><tr key={r.label} className={r.equal===false?'different':r.equal===null?'absent':''}>
         <th>{r.label}<small>{r.equal===null?'미확인':r.equal?'일치':'다름'}</small></th>
@@ -33,8 +35,7 @@ function ComparePanel({status,rows,reasons,confirmed,busy,onConfirm}:PanelProps)
       </tr>)}</tbody></table></div>
     <div className="explanation"><Flag value={status}/><div>{reasons.map(r=><p key={r}>{r}</p>)}
       {rows.filter(r=>r.suggestion).map(r=><b key={r.label}>{r.label} 권장값 {r.suggestion}</b>)}</div></div>
-    <div className="actions between"><small>검토 이력만 남기며 ERP에 직접 쓰지 않습니다.</small>
-      <button className={confirmed?'btn':'btn primary'} disabled={busy} onClick={onConfirm}><Icon name="check"/>{confirmed?'검토 취소':'검토 완료'}</button></div>
+    <small>검토 이력만 남기며 ERP에 직접 쓰지 않습니다.</small>
   </section>
 }
 
@@ -224,7 +225,7 @@ export function AdminApp({settings}:{settings:Settings}){
   const source=f?.scan
   return <>
     <div className="headline">
-      <div><h1>재무 검토</h1><p>영수증과 전표를 거래별로 확인합니다.</p></div>
+      <div><h1>재무 검토</h1><p>{mode} · {settings.provider.enabled?'사내 LLM 수동 검토 가능':'사내 LLM 꺼짐'}</p></div>
       <div className="segmented">
         <button aria-pressed={tab==='compare'} onClick={()=>view('compare')}>전표 대조</button>
         <button aria-pressed={tab==='inbox'} onClick={()=>view('inbox')}>사원 제출함</button>
@@ -306,7 +307,7 @@ export function AdminApp({settings}:{settings:Settings}){
                   {!editing&&<button className="link" disabled={loading||busy} onClick={()=>edit(source)}>판독값 보완</button>}</div>
                 {!!Object.keys(source.snippets??{}).length&&<div className="proof">{Object.entries(amounts).map(([k,label])=>{
                   const url=source.snippets?.[k as keyof typeof amounts]
-                  return url?<figure key={k}><figcaption>{label}</figcaption><img alt={label+' 원본 부분'} src={url}/></figure>:null
+                  return url?<figure key={k}><figcaption>{label}</figcaption><OriginalViewer title={label} thumbnail={label+' 원본 부분'} src={url}/></figure>:null
                 })}</div>}
                 {source.employee&&<small>사원 입력 · {source.employee.merchantName} · 총액 {won(source.employee.total)} · 부가세 {won(source.employee.vat)}</small>}
                 {source.original&&<details><summary>보완 전 판독값</summary><p>{source.original.merchantName} · {source.original.paidOn} · 총액 {won(source.original.total)} · 과세 {won(source.original.taxableSupply)} · 부가세 {won(source.original.vat)}</p></details>}

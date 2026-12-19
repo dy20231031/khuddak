@@ -116,9 +116,25 @@ export const MOBILE_MAPPING_SUMMARY = {
   pendingColumns: MOBILE_COLUMN_MAPPING.filter((column) => column.status === 'pending').length,
 } as const
 
-export function mobileDraftRow(receipt: ReceiptRecord, lookup?: LookupCatalog): CellValue[] {
+function mappingFor(lookup?: LookupCatalog): readonly MobileColumn[] {
+  if (!lookup?.confirmedExpenseCategory ||
+      !lookup.listAccounts().some(a=>lookup.confirmedExpenseCategory?.(a.account))) return MOBILE_COLUMN_MAPPING
+  return MOBILE_COLUMN_MAPPING.map(column=>column.letter!=='S' ? column : {
+    ...column,status:'confirmed' as const,output:'원본 N열 비용구분',candidate:'원본 O열 계정과목과 매핑표 명칭 일치',
+    decision:'(판) 판관·(제) 제조와 원본이 일치할 때만 출력. 원천 없음·상충·미등록은 공란',
+    value:(r:ReceiptRecord)=>r.purposeAccount ? lookup.confirmedExpenseCategory?.(r.purposeAccount) ?? null : null,
+  })
+}
+
+export function exportSummary(lookup?:LookupCatalog) {
+  if (mappingFor(lookup)===MOBILE_COLUMN_MAPPING) return MOBILE_MAPPING_SUMMARY
+  return {...MOBILE_MAPPING_SUMMARY,version:'mapping-2026-12-19-v4',
+    confirmedColumns:MOBILE_MAPPING_SUMMARY.confirmedColumns+1,pendingColumns:MOBILE_MAPPING_SUMMARY.pendingColumns-1}
+}
+
+export function mobileDraftRow(receipt: ReceiptRecord, lookup?: LookupCatalog, columns=mappingFor(lookup)): CellValue[] {
   const context: MobileExportContext = { lookup }
-  return MOBILE_COLUMN_MAPPING.map((column) => (column.status === 'confirmed' ? column.value(receipt, context) : null))
+  return columns.map((column) => (column.status === 'confirmed' ? column.value(receipt, context) : null))
 }
 
 function companionLists(receipt: ReceiptRecord): { internal: CellValue; external: CellValue } {
@@ -158,10 +174,10 @@ export function mobileDetailRow(receipt: ReceiptRecord): CellValue[] {
   ]
 }
 
-function mappingStatusRows(): CellValue[][] {
+function mappingStatusRows(columns:readonly MobileColumn[]): CellValue[][] {
   return [
     ['열', '헤더', '상태', '현재 출력', '검토 후보', '결정 필요 사항'],
-    ...MOBILE_COLUMN_MAPPING.map((column) => [
+    ...columns.map((column) => [
       column.letter,
       column.header,
       column.status === 'confirmed' ? '확정' : '대기',
@@ -173,9 +189,10 @@ function mappingStatusRows(): CellValue[][] {
 }
 
 export function mobileDraftSheets(receipts: ReceiptRecord[], lookup?: LookupCatalog): SheetSpec[] {
+  const columns=mappingFor(lookup)
   return [
-    { name: '모바일입력_초안', rows: [[...MOBILE_TEMPLATE_HEADERS], ...receipts.map((receipt) => mobileDraftRow(receipt, lookup))] },
-    { name: '매핑상태', rows: mappingStatusRows() },
+    { name: '모바일입력_초안', rows: [[...MOBILE_TEMPLATE_HEADERS], ...receipts.map((receipt) => mobileDraftRow(receipt, lookup,columns))] },
+    { name: '매핑상태', rows: mappingStatusRows(columns) },
     { name: '상세', rows: [[...MOBILE_DETAIL_HEADERS], ...receipts.map(mobileDetailRow)] },
   ]
 }
