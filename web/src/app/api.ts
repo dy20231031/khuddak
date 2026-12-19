@@ -8,7 +8,7 @@ export type Project={id:string;name:string;active:boolean}
 export type Companion={type:'internal';employeeNo:string;name?:string}|{type:'external';name:string}
 export type Draft=Evidence & {employeeNo:string;merchantName:string;purposeAccount:string|null;purposeSubAccount:string|null;projectId:string|null;companions:Companion[]}
 export type Workflow={state:'submitted'|'returned'|'approved';reason:string|null;version:number;updatedAt:string|null}
-export type Receipt=Draft&{id:string;employeeName:string;department:string;totalCompanions:number;expenseAmount:number|null;image?:{url:string;mime:string};workflow?:Workflow;duplicateState?:'none'|'suspect'|'confirmed';duplicateOf?:string|null;settlementEligible?:boolean}
+export type Receipt=Draft&{id:string;employeeName:string;department:string;totalCompanions:number;expenseAmount:number|null;image?:{url:string;mime:string};workflow?:Workflow;duplicateState?:'none'|'suspect'|'confirmed';duplicateOf?:string|null;settlementEligible?:boolean;duplicateResolution?:'distinct'|'duplicate'|null}
 export type Settings={reviewModel?:import('./Connections').Engine;profile?:string;organization:string;workbookAccounts:number;enswer?:boolean;provider:{enabled:boolean;source:string;model:string|null}}
 export const stateNames={submitted:'제출 완료',returned:'보완 요청',approved:'승인 완료'} as const
 export const stateName=(r:Receipt)=>stateNames[r.workflow?.state??'submitted']

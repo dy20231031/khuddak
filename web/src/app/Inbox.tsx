@@ -51,6 +51,19 @@ export function Inbox({month,setMonth}:{month:string;setMonth:(value:string)=>vo
   function sync(){
     alert('');inform('');reload(n=>n+1)
   }
+  async function resolveCopy(resolution:'distinct'|'duplicate'){
+    if(!row?.workflow||busy||row.duplicateState!=='suspect')return
+    if(!confirm(resolution==='distinct'?'원본과 거래 내역을 대조해 별도 결제로 확인했나요? 승인 단계는 따로 진행됩니다.':'중복 영수증으로 확정하고 정산에서 제외할까요?'))return
+    lock(true);alert('');inform('');generation.current++
+    try{
+      const {receipt}=await api<{receipt:Receipt}>('/receipts/'+row.id+'/duplicate-resolution',post({resolution,version:row.workflow.version}))
+      generation.current++
+      setRecords(value=>value.map(r=>r.id===receipt.id?receipt:r))
+      inform(resolution==='distinct'?'별도 거래로 확인했습니다. 승인 여부를 검토하세요.':'중복 확정으로 정산에서 제외했습니다.')
+      verify('');keep(undefined)
+    }catch(e){alert(reason(e));reload(x=>x+1)}
+    finally{lock(false)}
+  }
   async function act(action:'approve'|'return'){
     if(!row?.workflow||busy)return
     if(action==='approve'&&!canApprove)return
@@ -95,7 +108,16 @@ export function Inbox({month,setMonth}:{month:string;setMonth:(value:string)=>vo
       </section>
       <section className="panel block">
         <div className="section-title"><h2>{row.merchantName}</h2><Flag value={stateName(row)}/></div>
-        {row.duplicateState==='suspect'&&<p role="alert" className="settlement-error">중복 의심 · 정산 제외 중입니다. 별도 결제 근거를 확인하거나 보완을 요청하세요.</p>}
+        {row.duplicateState==='suspect'&&<div role="alert" className="review-partial">
+          {row.duplicateResolution==='duplicate'?<b>중복 확정 · 정산 제외</b>:<>
+            <b>중복 의심 · 정산 제외</b><p>승인번호, 결제일, 금액과 원본을 대조하세요. 근거가 부족하면 사원에게 보완을 요청하세요.</p>
+            {records.filter(r=>r.id!==row.id&&(r.id===row.duplicateOf||r.businessNo===row.businessNo&&(
+              row.approvalNo&&r.approvalNo===row.approvalNo||r.paidOn===row.paidOn&&row.total===r.total))).map(r=>
+              <p key={r.id}>비교 거래 · {r.employeeName} · {r.paidOn} · {r.approvalNo??'승인번호 미확인'} · {won(r.total)}</p>)}
+            <div className="actions"><button className="btn" disabled={busy} onClick={()=>resolveCopy('distinct')}>별도 거래 확인</button>
+              <button className="btn" disabled={busy} onClick={()=>resolveCopy('duplicate')}>중복 확정</button></div></>}
+        </div>}
+        {row.duplicateResolution==='distinct'&&<p className="hint">관리자가 별도 거래로 확인했습니다.</p>}
         <div className="sources"><div><small>제출자</small><strong>{row.employeeName} · {row.employeeNo}</strong>{row.department}</div>
           <div><small>결제일 · 승인번호</small><strong>{row.paidOn} · {row.approvalNo??'미확인'}</strong>사업자 {row.businessNo}</div></div>
         <dl className="receipt-data">
