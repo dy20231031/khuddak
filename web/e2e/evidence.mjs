@@ -18,11 +18,16 @@ const samples=[
   {merchantName:'합성부가세점',businessNo:'123-45-67890',paidOn:'2026-12-19',total:18000,taxableSupply:16364,
     exempt:1,vat:1635,erpVat:1636,erpSupply:16364},
   {merchantName:'합성혼합과세점',businessNo:'222-22-22222',paidOn:'2026-12-18',total:8200,taxableSupply:7364,
-    exempt:100,vat:736,erpVat:736,erpSupply:7464}
+    exempt:100,vat:736,erpVat:736,erpSupply:7464},
+  {merchantName:'합성참고점',businessNo:'333-33-33333',paidOn:'2026-12-17',total:11000,taxableSupply:10000,
+    exempt:null,vat:null,erpVat:1000,erpSupply:10000},
+  {merchantName:'합성반복점',businessNo:'444-44-44444',paidOn:'2026-12-16',total:20000,taxableSupply:10000,
+    exempt:9000,vat:1000,erpVat:1000,erpSupply:10000}
 ]
 function ledger(){
   const rows=[ERP_LEDGER_COLUMNS.map(c=>c.label)]
-  for(const [i,s] of samples.entries()){
+  const transactions=[...samples,{...samples[3],erpVat:1200,erpSupply:12000}]
+  for(const [i,s] of transactions.entries()){
     const base={A:s.paidOn,B:'SYN-01',W:s.merchantName,X:s.businessNo}
     for(const cells of [
       {...base,D:'C-'+i,O:'복리후생비',Q:s.total-s.erpVat},
@@ -40,18 +45,22 @@ const see=text=>page.getByText(text,{exact:true}).waitFor()
 const compare=()=>page.locator('.compare')
 async function fixture(index){
   const {erpVat,erpSupply,...receipt}=samples[index]
-  const snippet=await page.evaluate(value=>{
+  const number=text=>page.evaluate(value=>{
     const canvas=document.createElement('canvas')
     canvas.width=300;canvas.height=66
     const ctx=canvas.getContext('2d')
     ctx.fillStyle='white';ctx.fillRect(0,0,300,66)
     ctx.fillStyle='black';ctx.font='28px sans-serif'
-    ctx.fillText('VAT '+value,12,45)
+    ctx.fillText(value,12,45)
     return canvas.toDataURL()
-  },erpVat)
-  const image={name:'synthetic-'+index+'.png',mimeType:'image/png',buffer:Buffer.from(snippet.split(',')[1],'base64')}
+  },text)
+  const snippets=receipt.vat===null?
+    {total:await number('Total '+receipt.total),taxableSupply:await number('Supply '+receipt.taxableSupply)}:
+    {vat:await number('VAT '+erpVat)}
+  const image={name:'synthetic-'+index+'.png',mimeType:'image/png',buffer:Buffer.from((snippets.total??snippets.vat).split(',')[1],'base64')}
+  if(receipt.vat===null)Object.assign(receipt,{merchantName:null,businessNo:null})
   const event={type:'receipt',receipt:{...receipt,approvalNo:'0000000'+index,source:'합성 · 모의 OCR',
-    location:'사진 1',fingerprint:'mock-'+index,snippets:{vat:snippet}}}
+    location:'사진 1',fingerprint:'mock-'+index,snippets}}
   return {image,event}
 }
 try{
@@ -81,7 +90,7 @@ try{
   await button('로그인').click()
   await field('ERP 엑셀 선택').setInputFiles(ledger())
   await see('synthetic.xlsx')
-  images=await Promise.all([fixture(0),fixture(1)])
+  images=await Promise.all(samples.map((_,index)=>fixture(index)))
   await field('원본 문서 선택').setInputFiles(images.map(i=>i.image))
   await button('자료 추가').waitFor()
   await compare().locator('.explanation').getByText('확인 필요',{exact:true}).waitFor()
@@ -120,8 +129,30 @@ try{
   await see('+100원')
   assert.equal(await compare().locator('.explanation b').count(),1)
   assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1))
+  console.log('PASS 혼합과세 +100원·현재 ERP와 권장값 동시 표시')
+  const choose=i=>page.locator('.queue-items .kd-row').filter({hasText:samples[i].merchantName}).click()
+  await choose(2)
+  await see('검토 후보 · 결제일 · 총액 · 과세 공급가액')
+  await compare().locator('.explanation').getByText('확인 필요',{exact:true}).waitFor()
+  assert.equal(await compare().locator('.explanation b').count(),0)
+  assert.deepEqual(await vat.locator('td').allInnerTexts(),['미확인','1,000원','—','V-2'])
+  await choose(3)
+  await see('연결 후보 2건')
+  const candidates=page.locator('.detail .candidate')
+  assert.equal(await candidates.count(),2)
+  assert.match(await candidates.nth(0).innerText(),/과세 10,000원 · 부가세 1,000원/)
+  assert.match(await candidates.nth(1).innerText(),/과세 12,000원 · 부가세 1,200원/)
+  assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1))
+  await candidates.first().getByRole('button',{name:'이 거래 선택'}).click()
+  await compare().locator('.explanation').getByText('일치',{exact:true}).waitFor()
+  await button('자료 추가').click()
+  await Promise.all([page.waitForResponse(host+'/api/erp/xlsx/preview'),field('ERP 엑셀 선택').setInputFiles(ledger())])
+  await button('자료 추가').waitFor()
+  await choose(3)
+  await compare().locator('.explanation').getByText('확인 필요',{exact:true}).waitFor()
+  await see('행 미연결')
   assert.deepEqual(errors,[])
-  console.log('PASS 혼합과세 +100원·현재 ERP와 권장값 동시 표시',((performance.now()-started)/1000).toFixed(2)+'s')
+  console.log('PASS 미인식 후보 연결·반복 결제 선택과 원장 교체 초기화',((performance.now()-started)/1000).toFixed(2)+'s')
 }finally{
   await browser?.close()
   await service.close()

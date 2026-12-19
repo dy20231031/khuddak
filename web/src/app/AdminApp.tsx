@@ -175,7 +175,11 @@ export function AdminApp({settings,locked=false}:{settings:Settings;locked?:bool
       if(!result.rows.length)throw new Error('원장에 전표행이 없습니다.')
       resetFocus();setLines(result.rows);labelLedger(file.name);cover(false);setGroup('')
       if(result.issues?.length)fail('전표에서 확인이 필요한 항목 '+result.issues.length+'건이 발견됐습니다.')
-      if(scans.length)expand(false)
+      if(scans.length){
+        // Source row numbers can be reused by a replacement workbook.
+        setScans(prev=>prev.map(s=>s.selectedId?{...s,selectedId:undefined}:s))
+        expand(false)
+      }
     }catch(e){fail(reason(e))}finally{load(false);report('')}
   }
   async function run(files?:Upload[]){
@@ -255,6 +259,7 @@ export function AdminApp({settings,locked=false}:{settings:Settings;locked?:bool
     if(window.innerWidth<900)requestAnimationFrame(()=>detail.current?.scrollIntoView({block:'start'}))
   }
   const source=f?.scan
+  const linked=f?.candidates.find(c=>c.row===f.row)
   const correction=editing&&<div className="correction block">
     <div className="field-grid"><label>연결 전표<select value={editing.voucherNo??''} onChange={e=>edit({...editing,voucherNo:e.target.value||null,selectedId:undefined})}>
       <option value="">전체에서 검색</option>{vouchers.map(v=><option key={v}>{v}</option>)}</select></label>
@@ -355,6 +360,7 @@ export function AdminApp({settings,locked=false}:{settings:Settings;locked?:bool
               </div>
               {source&&<>
                 <Proof scan={source}/>
+                {linked&&<small>{source.selectedId?'관리자 선택':linked.provisional?'검토 후보':'연결 근거'} · {linked.signs.join(' · ')||'자동 연결 근거 없음'}</small>}
                 <div className="actions"><small>사업자 {source.businessNo||'미확인'} · {source.city||'지역 미확인'} · 면세 {won(source.exempt)}</small>
                   {source.originalFile&&<OriginalViewer key={[source.file,source.position,source.fingerprint].join('-')}
                     file={source.originalFile} position={source.position} title={source.file+' · '+source.location}
@@ -369,7 +375,11 @@ export function AdminApp({settings,locked=false}:{settings:Settings;locked?:bool
                 {correction}
                 {(f.candidates.length>1||!f.row)&&!!f.candidates.length&&<details open={!f.row}>
                   <summary>연결 후보 {f.candidates.length}건</summary>{f.candidates.map(c=><div className="candidate" key={c.row.id}>
-                    <span>{c.row.merchantName} · {c.row.paidOn} · {won(c.row.total)}<small>{c.row.voucherNo} · {c.row.tax?.lineNo??c.row.cost?.lineNo} · {c.signs.join(', ')}</small></span>
+                    <span>{c.row.merchantName||'거래처 미확인'} · {c.row.paidOn||'결제일 미확인'} · {won(c.row.total)}
+                      <small>{c.row.voucherNo} · {c.row.tax?.lineNo??c.row.cost?.lineNo??'행 미확인'}</small>
+                      <small>과세 {won(c.row.taxableSupply)} · 부가세 {won(c.row.vat)}</small>
+                      <small>연결 단서 · {c.signs.join(', ')||'없음'}{c.conflict?' · 사업자번호 다름':''}</small>
+                    </span>
                     <button className="btn" disabled={busy||loading||!!editing} onClick={()=>{
                       setScans(prev=>prev.map(s=>s===source?{...source,selectedId:c.row.id}:s));show('전체');identify([])
                     }}>이 거래 선택</button></div>)}</details>}
