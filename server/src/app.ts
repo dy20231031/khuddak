@@ -569,7 +569,7 @@ export function createApp(options: AppOptions) {
     if (method === 'GET' && path === '/api/exports/receipts-mobile-draft.xlsx') {
       const filters = parseFilters(url.searchParams)
       const receipts = store.listReceipts(filters)
-      const workbook = buildXlsx(mobileDraftSheets(receipts))
+      const workbook = buildXlsx(mobileDraftSheets(receipts, lookup))
       const label = filters.month ?? 'all'
       response.writeHead(200, {
         ...baseHeaders(),
