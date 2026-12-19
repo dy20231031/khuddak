@@ -23,6 +23,8 @@ import {
 import { createSyntheticLookup, type LookupCatalog } from './lookup.ts'
 import { parseMultipart, readBody, type MultipartFile } from './multipart.ts'
 import { buildXlsx, type CellValue, type SheetSpec } from './xlsx.ts'
+import { ErpLedgerError, parseErpLedger } from './erp-ledger.ts'
+import { XlsxReadError, readXlsx } from './xlsx-reader.ts'
 
 export type AppOptions = {
   dataDir: string
@@ -58,6 +60,7 @@ type Summary = {
 const JSON_LIMIT = 1024 * 1024
 const MULTIPART_LIMIT = 6 * 1024 * 1024
 const IMAGE_LIMIT = 5 * 1024 * 1024
+const XLSX_LIMIT = 16 * 1024 * 1024
 
 const allowedImages: Record<string, { extension: string; matches: (data: Buffer) => boolean }> = {
   'image/png': {
@@ -496,6 +499,55 @@ export function createApp(options: AppOptions) {
       return
     }
 
+    if (method === 'POST' && path === '/api/erp/xlsx/preview') {
+      const contentType = String(request.headers['content-type'] ?? '').toLowerCase()
+      let workbookBytes: Buffer
+      let fileName: string | null = null
+      if (contentType.startsWith('multipart/form-data')) {
+        const body = await readBody(request, XLSX_LIMIT)
+        const multipart = parseMultipart(body, String(request.headers['content-type'] ?? ''))
+        const uploaded = multipart.files.file ?? multipart.files.xlsx
+        if (!uploaded) throw new ValidationError(400, 'MISSING_XLSX_FILE', 'multipart의 file 필드에 XLSX 파일이 필요합니다.')
+        workbookBytes = uploaded.data
+        fileName = uploaded.filename || null
+      } else if (contentType.startsWith('application/vnd.openxmlformats-officedocument.spreadsheetml.sheet') || contentType.startsWith('application/octet-stream')) {
+        workbookBytes = await readBody(request, XLSX_LIMIT)
+      } else {
+        throw new ValidationError(415, 'UNSUPPORTED_CONTENT_TYPE', 'XLSX 파일 또는 multipart/form-data 요청이 필요합니다.')
+      }
+      const maxWorkbookBytes = 15 * 1024 * 1024
+      if (workbookBytes.length === 0 || workbookBytes.length > maxWorkbookBytes) {
+        throw new ValidationError(422, 'INVALID_XLSX_SIZE', 'XLSX 파일은 1바이트 이상 15MiB 이하여야 합니다.')
+      }
+      if (workbookBytes[0] !== 0x50 || workbookBytes[1] !== 0x4b) {
+        throw new ValidationError(422, 'INVALID_XLSX', '파일 내용이 XLSX ZIP 형식이 아닙니다.')
+      }
+      let workbook
+      try {
+        workbook = readXlsx(workbookBytes)
+      } catch (error) {
+        if (error instanceof XlsxReadError) throw new ValidationError(422, error.code, error.message)
+        throw error
+      }
+      const requestedSheet = (url.searchParams.get('sheet') ?? '').trim() || undefined
+      let ledger
+      try {
+        ledger = parseErpLedger(workbook, { sheetName: requestedSheet })
+      } catch (error) {
+        if (error instanceof ErpLedgerError) {
+          throw new ValidationError(error.code === 'LEDGER_SHEET_NOT_FOUND' ? 404 : 422, error.code, error.message, error.details)
+        }
+        throw error
+      }
+      sendJson(response, 200, {
+        persisted: false,
+        fileName,
+        size: workbookBytes.length,
+        workbook: { sheets: workbook.sheets.map((sheet) => ({ name: sheet.name, hidden: sheet.hidden })) },
+        ledger,
+      })
+      return
+    }
     if (method === 'GET' && path === '/api/erp/candidates') {
       const approvalNo = url.searchParams.get('approvalNo') ?? ''
       const query = validateErpRow({
