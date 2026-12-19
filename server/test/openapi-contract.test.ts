@@ -1244,3 +1244,49 @@ test('ERP·원장 미리보기 스키마는 blocker/warning·미매핑 null을 �
     assertErrorEnvelopeResponse(operation, '500', operationKey)
   }
 })
+test('POST /api/receipts는 Idempotency-Key 헤더와 200·201·409·410 응답을 계약으로 둔다', () => {
+  const operation = getOperation('POST', '/api/receipts')
+  const description = asString(operation.description, 'POST /api/receipts description')
+  for (const needle of ['Idempotency-Key', 'canonical JSON', 'boundary', 'filename', '409 IDEMPOTENCY_KEY_CONFLICT', '410 IDEMPOTENCY_KEY_GONE', '재생성']) {
+    assert.ok(description.includes(needle), `POST /api/receipts 설명에 ${needle}가 필요합니다.`)
+  }
+
+  const parameters = effectiveParameters('/api/receipts', 'POST')
+  const header = parameters.get('header:Idempotency-Key')
+  assert.ok(header, 'POST /api/receipts에 Idempotency-Key 헤더 매개변수가 필요합니다.')
+  assert.equal(header.required, false, 'Idempotency-Key는 선택 헤더여야 합니다.')
+  const headerSchema = asObject(header.schema, 'Idempotency-Key schema')
+  assert.equal(headerSchema.type, 'string')
+  assert.equal(headerSchema.minLength, 1)
+  assert.equal(headerSchema.maxLength, 200)
+  const headerDescription = asString(header.description, 'Idempotency-Key description')
+  assert.ok(headerDescription.includes('INVALID_IDEMPOTENCY_KEY'))
+  assert.ok(headerDescription.includes('422'))
+  assert.ok(headerDescription.includes('헤더가 없으면'))
+
+  const accepted = responseObject(operation, '201', 'POST /api/receipts')
+  const acceptedContent = asObject(accepted.content, 'POST /api/receipts 201 content')
+  const acceptedJson = asObject(acceptedContent['application/json'], 'POST /api/receipts 201 application/json')
+  assert.strictEqual(deref(acceptedJson.schema), getSchema('ReceiptResponse'))
+
+  const replay = responseObject(operation, '200', 'POST /api/receipts')
+  const replayDescription = asString(replay.description, 'POST /api/receipts 200 description')
+  assert.ok(replayDescription.includes('receipt.id'))
+  assert.ok(replayDescription.includes('재전송'))
+  const replayContent = asObject(replay.content, 'POST /api/receipts 200 content')
+  const replayJson = asObject(replayContent['application/json'], 'POST /api/receipts 200 application/json')
+  assert.strictEqual(deref(replayJson.schema), getSchema('ReceiptResponse'))
+
+  for (const [status, code] of [['409', 'IDEMPOTENCY_KEY_CONFLICT'], ['410', 'IDEMPOTENCY_KEY_GONE']] as const) {
+    assertErrorEnvelopeResponse(operation, status, 'POST /api/receipts')
+    const response = responseObject(operation, status, 'POST /api/receipts')
+    const responseDescription = asString(response.description, `POST /api/receipts ${status} description`)
+    assert.ok(responseDescription.includes(code), `${status} 응답 설명에 ${code}가 필요합니다.`)
+  }
+  for (const status of ['400', '413', '415', '422', '500']) {
+    assertErrorEnvelopeResponse(operation, status, 'POST /api/receipts')
+  }
+
+  const unprocessable = asString(asObject(responsesComponents.UnprocessableEntity, 'UnprocessableEntity').description, 'UnprocessableEntity description')
+  assert.ok(unprocessable.includes('Idempotency-Key'))
+})
