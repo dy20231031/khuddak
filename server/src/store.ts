@@ -51,6 +51,12 @@ export type ReceiptFilters = {
 
 export type ErpVoucher = ErpVoucherDraft
 
+export type IdempotentReceiptResult =
+  | { kind: 'created'; receipt: ReceiptRecord }
+  | { kind: 'replayed'; receipt: ReceiptRecord }
+  | { kind: 'conflict'; receiptId: string }
+  | { kind: 'gone'; receiptId: string }
+
 export class DuplicateVoucherError extends Error {
   voucherId: string
 
@@ -121,11 +127,61 @@ export class SqliteStore {
       );
       CREATE INDEX IF NOT EXISTS idx_erp_key
         ON erp_vouchers(business_no_normalized, paid_on, approval_no);
+      CREATE TABLE IF NOT EXISTS receipt_idempotency (
+        key TEXT PRIMARY KEY,
+        request_hash TEXT NOT NULL,
+        receipt_id TEXT NOT NULL,
+        created_at TEXT NOT NULL
+      );
     `)
   }
 
   createReceipt(id: string, draft: ReceiptDraft, image: ImageMeta | null): ReceiptRecord {
     const now = new Date().toISOString()
+    this.insertReceipt(id, draft, image, now)
+    return this.getReceipt(id)!
+  }
+
+  createReceiptIdempotent(
+    key: string,
+    requestHash: string,
+    id: string,
+    draft: ReceiptDraft,
+    image: ImageMeta | null,
+  ): IdempotentReceiptResult {
+    this.db.exec('BEGIN IMMEDIATE')
+    try {
+      const existing = this.db
+        .prepare('SELECT request_hash, receipt_id FROM receipt_idempotency WHERE key = ?')
+        .get(key) as DbRow | undefined
+      if (existing) {
+        const receiptId = String(existing.receipt_id)
+        if (String(existing.request_hash) !== requestHash) {
+          this.db.exec('COMMIT')
+          return { kind: 'conflict', receiptId }
+        }
+        const receipt = this.getReceipt(receiptId)
+        this.db.exec('COMMIT')
+        return receipt ? { kind: 'replayed', receipt } : { kind: 'gone', receiptId }
+      }
+
+      const now = new Date().toISOString()
+      this.insertReceipt(id, draft, image, now)
+      this.db
+        .prepare(
+          'INSERT INTO receipt_idempotency (key, request_hash, receipt_id, created_at) VALUES (?, ?, ?, ?)',
+        )
+        .run(key, requestHash, id, now)
+      const receipt = this.getReceipt(id)!
+      this.db.exec('COMMIT')
+      return { kind: 'created', receipt }
+    } catch (error) {
+      this.db.exec('ROLLBACK')
+      throw error
+    }
+  }
+
+  private insertReceipt(id: string, draft: ReceiptDraft, image: ImageMeta | null, now: string) {
     const statement = this.db.prepare(`
       INSERT INTO receipts (
         id, employee_no, employee_normalized, employee_name, department,
@@ -165,7 +221,6 @@ export class SqliteStore {
       now,
       now,
     )
-    return this.getReceipt(id)!
   }
 
   getReceipt(id: string): ReceiptRecord | null {

@@ -31,7 +31,7 @@ SQLite 파일은 `server/data/khuddak.sqlite`, 업로드 이미지는 `server/da
 | GET | `/api/lookups/employees?q=` | 합성 사원 검색(정규화 사번·이름·부서) |
 | GET | `/api/lookups/projects?q=` | 합성 프로젝트 검색 |
 | GET | `/api/lookups/accounts` | 합성 계정과목·세부계정 목록 |
-| POST | `/api/receipts` | JSON 또는 multipart 영수증 등록 |
+| POST | `/api/receipts` | JSON 또는 multipart 영수증 등록(선택 `Idempotency-Key`) |
 | GET | `/api/receipts?month=&employeeNo=&department=` | 월·사원·부서 필터 목록 |
 | GET | `/api/receipts/:id` | 영수증 단건 조회 |
 | GET | `/api/receipts/:id/image` | 저장한 이미지 파일 조회 |
@@ -77,10 +77,35 @@ JSON 요청은 이미지 없이 메타데이터만 등록합니다.
 - `expenseAmount`는 `total - vat`이며 둘 중 하나가 `null`이면 `null`입니다. `vat > total`은 거부합니다.
 - 승인번호·금액이 같거나 비슷한 영수증도 서버가 임의 병합하지 않습니다.
 
+### 멱등 등록(`Idempotency-Key`)
+
+`POST /api/receipts`는 선택 헤더 `Idempotency-Key`로 같은 요청의 재전송을 안전하게 처리합니다. 헤더 이름은 HTTP 규칙대로 대소문자를 구분하지 않으며, 값은 앞뒤 공백을 제거한 뒤 1~200자여야 합니다. 값의 형식은 제한하지 않습니다(예: UUID, 임의 문자열). 헤더가 아예 없으면 기존처럼 매 요청을 새 영수증으로 등록합니다.
+
+| 상황 | 응답 |
+|---|---|
+| 처음 보는 키 + 유효한 요청 | `201` `{ "receipt": ... }` |
+| 같은 키 + 같은 내용(최초 영수증이 남아 있음) | `200` `{ "receipt": ... }` — 최초 등록과 같은 `receipt.id`, 저장값, 이미지 파일을 그대로 반환 |
+| 같은 키 + 다른 내용 | `409` `{"error":{"code":"IDEMPOTENCY_KEY_CONFLICT",...}}` — 기존 영수증과 멱등 기록은 바꾸지 않음 |
+| 같은 키 + 같은 내용이지만 최초 영수증이 `DELETE`됨 | `410` `{"error":{"code":"IDEMPOTENCY_KEY_GONE",...}}` — 삭제된 영수증을 다시 만들지 않음 |
+| 헤더가 있으나 공백이거나 200자를 초과하는 등 잘못된 값 | `422` `{"error":{"code":"INVALID_IDEMPOTENCY_KEY",...}}` |
+
+요청 내용 지문(fingerprint)은 원문 바이트가 아니라 **의미 내용**으로 계산합니다.
+
+- 메타데이터 JSON은 키 순서·공백·중첩 객체 키 순서를 무시한 canonical JSON으로 정규화합니다. 배열 순서와 값의 타입, 누락과 `null`은 구분합니다.
+- `multipart/form-data`의 boundary·part 순서·파일 이름(`filename`)은 지문에 포함하지 않습니다.
+- 메타데이터 canonical JSON과 이미지 바이트(없으면 이미지 없음 표시)를 길이와 함께 구분해 SHA-256을 계산하고, 소문자 64자 hex를 SQLite `receipt_idempotency.request_hash`에 저장합니다.
+
+멱등 기록은 `receipt_idempotency (key TEXT PRIMARY KEY, request_hash TEXT NOT NULL, receipt_id TEXT NOT NULL, created_at TEXT NOT NULL)` 테이블에 `CREATE TABLE IF NOT EXISTS`로 추가됩니다. 영수증 생성과 멱등 기록은 한 `BEGIN IMMEDIATE` 트랜잭션으로 커밋/롤백하므로, 같은 키의 동시 요청이 여러 건이어도 하나만 `201`로 등록되고 나머지는 `200`으로 같은 영수증을 반환합니다.
+
+- `DELETE /api/receipts/:id`는 영수증과 이미지 파일만 지우고 멱등 기록은 남깁니다. 그래야 같은 키의 재전송에 `410 IDEMPOTENCY_KEY_GONE`을 반환하고 같은 영수증을 다시 만들어 내지 않습니다. 다른 키로 같은 내용을 보내면 새 영수증이 `201`로 등록됩니다.
+- 검증 실패(`422`의 `VAT_EXCEEDS_TOTAL`·`UNKNOWN_EMPLOYEE`·`UNKNOWN_PROJECT`, `415`, `400`, `413`, 잘못된 이미지 서명 등)는 멱등 기록을 소비하지 않습니다. 이때 새로 업로드한 파일도 남기지 않으며, 같은 키로 고친 유효 요청을 다시 보내면 정상적으로 `201`로 등록됩니다.
+- 재생(`200`)·충돌(`409`)·삭제됨(`410`)으로 판정된 multipart 요청이 임시로 쓴 새 이미지 파일은 즉시 삭제하고 최초 영수증의 이미지 파일은 건드리지 않습니다.
+- 이미 등록된 키와 같은 내용을 보내면 그 사이에 `PATCH`로 바뀐 현재 영수증을 반환합니다. `receipt.id`와 최초 이미지 파일은 유지됩니다.
+
 ### 수정과 삭제
 
 `PATCH`는 등록과 같은 필드 중 보낸 필드만 바꾸며 `id`, `expenseAmount`, 이미지 파일은 수정 대상이 아닙니다.
-`DELETE`는 성공 시 `204`이며 DB 행과 연결 이미지를 제거합니다.
+`DELETE`는 성공 시 `204`이며 DB 영수증 행과 연결 이미지를 제거합니다. `Idempotency-Key`로 등록한 영수증이면 멱등 기록은 남아 같은 키의 재전송이 `410`이 됩니다.
 
 ### 월별 집계
 
