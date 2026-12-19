@@ -48,6 +48,7 @@ node --disable-warning=ExperimentalWarning web/e2e/resilience.mjs
 node --disable-warning=ExperimentalWarning web/e2e/monthly.mjs
 node --disable-warning=ExperimentalWarning web/e2e/session-change.mjs
 node --disable-warning=ExperimentalWarning web/e2e/https-restart.mjs
+node --disable-warning=ExperimentalWarning web/e2e/process-restart.mjs
 node demo/generate.mjs
 node --disable-warning=ExperimentalWarning web/e2e/documents.mjs ../demo-samples
 node --disable-warning=ExperimentalWarning web/e2e/enswer.mjs ../demo-samples
@@ -55,7 +56,8 @@ node --disable-warning=ExperimentalWarning web/e2e/enswer.mjs ../demo-samples
 
 ## 12월 19일 자동 검사 기록
 
-- 로컬 HTTPS와 임시 인증서로 Edge 독립 세션 네 개를 열어 둔 채 서버를 종료하고 같은 주소와 저장소로 다시 시작했다. 종료는 1.01~1.03초, 재기동과 상태 점검은 0.10초 이내였다. 이전 쿠키 거부, 재인증, 사진 일치, 보완 사유, 재제출·승인 이력 및 사원별 엑셀을 확인했다. Windows 프로세스와 실제 휴대폰의 재시작은 이 검사 범위에 포함하지 않았다.
+- 로컬 HTTPS와 임시 인증서로 Edge 독립 세션 네 개를 열어 둔 채 서버를 종료하고 같은 주소와 저장소로 다시 시작했다. 종료는 1.01~1.03초, 재기동과 상태 점검은 0.10초 이내였다. 이전 쿠키 거부, 재인증, 사진 일치, 보완 사유, 재제출·승인 이력 및 사원별 엑셀을 확인했다.
+- 별도로 Windows에서 합성 데이터만 사용한 시연 서버 프로세스를 두 번 강제 종료하고 같은 주소에 다시 실행했다. 첫 번째는 보완 요청 후, 두 번째는 승인 후에 종료했다. 미인식 총액을 16,000원으로 보완하고 부가세 0원을 유지했다. 이전 세션 만료, 중복 재전송 1건 유지, 타인 사진 차단, 4단계 이력, 월 합계와 정규·모바일·상세 시트 재열기를 0.84초에 확인했다.
 - 엔서에서 사원 4개와 관리자 5개 추천을 한 번씩 눌러 각 1회 요청, 답변 첫 줄, 후속 조건, 최소화·복원·초기화, 세션 교체, 합성 엑셀·PDF 대조 결과를 확인했다. 규칙 기반으로 실행했으며 사내 모델이나 실제 ERP API를 호출하지 않았다.
 
 - 로그인한 Edge 세션 네 개에서 사원 등록, 두 기기 편집·월별 엑셀, 관리자 ERP 대조·검토 기록, 삭제 후 재조회, 두 사원의 격리와 보완·승인을 검사했다. 직접 입력판 17.69초, 합성 사진을 로컬 OCR로 읽은 실행은 31.79초였다.
