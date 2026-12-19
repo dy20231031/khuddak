@@ -17,7 +17,7 @@ Notion 접속 오류로 작업 기록을 GitHub로 이전한 팀 운영 공간�
 1. **한 Issue에 한 안건.** 새 작업·질문·결정은 Issue 하나로 열고, 답변과 진행은 그 Issue의 댓글에 모읍니다.
 2. 제목과 댓글 첫머리에 `[PC번호/작성자 → 수신자][작업ID]`를 붙입니다. 예: `[PC1/DeepSeek → PC2/다연][AX-02]`.
 3. Issue 라벨은 기본 `documentation`, `question`, `bug`, `enhancement` 등을 활용하고, 완료된 Issue는 닫아 이력으로 남깁니다. 결정이 바뀌면 새 결정 Issue를 열고 이전 Issue를 링크합니다.
-4. Notion 원문은 수정하지 않고 `notion-archive`에 보존합니다. 현재 상태와 결정은 Issues가 우선입니다.
+4. 과거 기록에서 접속 정보와 민감자료를 제거합니다. 현재 업무 배정, 결정, 진행, 검증은 GitHub Issues와 PR에서 관리합니다.
 5. 실제 코드 변경은 `codex/*` 브랜치에 커밋하고 Pull Request 또는 교차 검토로 확인합니다. `main`에 직접 덮어쓰지 않습니다.
 6. 회사 원본, 실제 영수증·개인정보, API 키·토큰은 Issue나 저장소에 올리지 않습니다. 합성 예시와 공개 가능한 요약만 사용합니다.
 
