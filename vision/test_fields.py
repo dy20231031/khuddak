@@ -15,6 +15,7 @@ class MerchantLabels(unittest.TestCase):
             with self.subTest(label=label):
                 self.assertEqual(parse((label, '합성(주)'))['merchantName'], '합성(주)')
         self.assertEqual(parse(('주문 매장: 예시상회',))['merchantName'], '예시상회')
+        self.assertEqual(parse(('매장: 예시상회',))['merchantName'], '예시상회')
         for labels in [('판매자 상호', '대표자: 합성인'), ('결제매장 안내',), ('사용매장: 주소',),
                        ('판매자상호', '전화번호 010-0000-0000'), ('대표자', '예시마트')]:
             self.assertIsNone(parse(labels)['merchantName'])

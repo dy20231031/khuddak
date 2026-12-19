@@ -10,6 +10,19 @@ def read(*rows):
 
 
 class ReceiptAttribution(unittest.TestCase):
+    def test_actual_quantity_row_does_not_replace_the_printed_supply(self):
+        data, proof = read(
+            ('유니클로(과세)', '1', '60,000'),
+            ('과세물품', '가액', '54,546'),
+            ('가', '세', '5,454'),
+            ('결제금액', '60,000'),
+        )
+        self.assertEqual(data['taxableSupply'], 54546)
+        self.assertEqual(data['vat'], 5454)
+        self.assertEqual(data['total'], 60000)
+        self.assertIn('54,546', proof['taxableSupply'].text)
+        self.assertNotIn('warning', data)
+
     def test_explicit_supply_beats_unrelated_count(self):
         for row in [('과세물품 가액 54,546',), ('과세물품', '가액', '54,546'),
                     ('과세물품 가액', '1', '54,546'), ('과세물품 가액 54,546 1',),
