@@ -7,6 +7,7 @@ import type {Scan} from '../core/ledger'
 import {WorkflowLog} from './WorkflowLog'
 import {OriginalViewer} from './OriginalViewer'
 import {PhotoChoice,PhotoReview,hasReceiptInput,type PhotoRead} from './PhotoChoice'
+import {useDraftGuard} from './DraftGuard'
 import './employee-month.css'
 
 type Stage='home'|'history'|'photo'|'amount'|'usage'
@@ -70,6 +71,16 @@ export function EmployeeApp({user,settings}:{user:Employee;settings:Settings}){
   const photoReturn=useRef<{stage:'amount'|'usage';file?:File;origin:string;approval:boolean;key:typeof key.current;error:string}|null>(null)
   const [photoAction,setPhotoAction]=useState<PhotoAction|null>(null)
   const [photoRead,setPhotoRead]=useState<PhotoRead|null>(null)
+  const [missingPhoto,setMissingPhoto]=useState(false)
+  const guard=useDraftGuard({employeeNo:user.employeeNo,draft,editing,external,
+    hadPhoto:missingPhoto||!!file||!!photoReturn.current?.file,key:photoReturn.current?.key??key.current,
+    restore(saved,row){
+      reset(row)
+      setDraft({...saved.draft,companions:saved.draft.companions.map(c=>c.type==='external'?c:
+        {...c,name:people.find(p=>p.employeeNo===c.employeeNo)?.name??c.employeeNo})})
+      setExternal(saved.external);setMissingPhoto(saved.hadPhoto);key.current=saved.key
+      setOrigin('임시저장 복원');go('amount')
+    }})
   const selection=useRef(0)
   const [preparing,prepare]=useState(false)
   const image=useObjectURL(file)
@@ -144,12 +155,17 @@ export function EmployeeApp({user,settings}:{user:Employee;settings:Settings}){
   }
   function reset(r?:Receipt){
     selection.current++;prepare(false);photoReturn.current=null
+    setMissingPhoto(false)
     setPhotoAction(null);setPhotoRead(null);setProjectQuery('');setProjectMessage('')
     controller.current?.abort();controller.current=null;edit(r);setReading(false);setFile(undefined);setOrigin('')
     setDraft(r?toDraft(r):blank(user.employeeNo));setExternal('');findPeople('');approve(false);setConflict(false)
     key.current=crypto.randomUUID()
   }
   function start(){reset();go('photo')}
+  function leaveEditor(){
+    if(!guard.allowDiscard())return
+    reset();go('history')
+  }
   function changePhoto(){
     if(working||reading||editing||(stage!=='amount'&&stage!=='usage'))return
     photoReturn.current={stage,file,origin,approval,key:key.current,error}
@@ -157,7 +173,7 @@ export function EmployeeApp({user,settings}:{user:Employee;settings:Settings}){
   }
   function leavePhoto(){
     const previous=photoReturn.current
-    if(!previous){reset();go('home');return}
+    if(!previous){if(guard.allowDiscard()){reset();go('home')}return}
     controller.current?.abort();controller.current=null;setReading(false)
     setFile(previous.file);setOrigin(previous.origin);approve(previous.approval);key.current=previous.key
     go(previous.stage);setError(previous.error)
@@ -305,6 +321,16 @@ export function EmployeeApp({user,settings}:{user:Employee;settings:Settings}){
       if(stage==='home'){reset();go('photo')}
       void choose(f)
     }}/>
+  if(guard.pending)return <section className="panel block" aria-label="영수증 임시저장">
+    <h2>작성 중인 영수증이 있습니다.</h2>
+    <p>이 탭에 임시저장한 내용을 불러와 원본과 다시 확인하세요.
+      {guard.hadPhoto&&' 첨부 사진은 저장하지 않아 다시 선택해야 합니다.'}</p>
+    <Alert>{guard.error}</Alert>
+    <div className="actions">
+      <button className="btn primary" disabled={guard.busy} onClick={guard.resume}>이어서 작성</button>
+      <button className="btn" disabled={guard.busy} onClick={guard.discard}>임시저장 삭제</button>
+    </div>
+  </section>
   if(stage==='photo')return <div className="photo-page">
     {fileInput(false)}{fileInput(true)}
     <CaptureScreen preview={image?<img src={image} alt="첨부 영수증 미리보기"/>:<div className="shoot-tip">
@@ -373,15 +399,17 @@ export function EmployeeApp({user,settings}:{user:Employee;settings:Settings}){
 
   return <div className="entry">
     <div className="headline"><div>
-      <button disabled={working||reading} className="link back" onClick={()=>stage==='usage'?go('amount'):editing?go('history'):changePhoto()}><Icon name="back"/>이전</button>
+      <button disabled={working||reading} className="link back" onClick={()=>stage==='usage'?go('amount'):editing?leaveEditor():changePhoto()}><Icon name="back"/>이전</button>
       <h1>{approved?'승인된 영수증':returned?'영수증 보완':editing?'영수증 수정':'영수증 등록'}</h1></div>
-      <button disabled={working||reading} className="btn" onClick={()=>{if(editing||!draft.merchantName||confirm('입력 내용을 지우고 내역으로 돌아갈까요?')){reset();go('history')}}}>내역으로</button>
+      <button disabled={working||reading} className="btn" onClick={leaveEditor}>내역으로</button>
     </div>
     <div className="entry-grid">
       <aside className="panel original">
         <div className="section-title"><h2>첨부 사진</h2>{origin&&<Flag value={origin}/>}</div>
         {preview?<OriginalViewer src={preview} title="첨부 영수증" thumbnail="영수증 원본"/>:<div className="empty"><Icon name="file" size={36}/><span>첨부된 사진이 없습니다.</span></div>}
-        {!editing&&<button className="btn" disabled={reading||working} onClick={changePhoto}><Icon name="upload"/>{file?'사진 변경':'사진 첨부'}</button>}
+        {missingPhoto&&!file&&<Alert>원본 사진은 임시저장하지 않습니다. 같은 영수증 사진을 다시 첨부하세요.</Alert>}
+        {!editing&&<button className="btn" disabled={reading||working} onClick={changePhoto}><Icon name="upload"/>{file?'사진 변경':missingPhoto?'사진 다시 첨부':'사진 첨부'}</button>}
+        {missingPhoto&&!file&&<button className="link" onClick={()=>{key.current=crypto.randomUUID();setMissingPhoto(false)}}>사진 없이 계속</button>}
         {file&&!editing&&stage==='amount'&&origin==='직접 입력'&&<button type="button" className="btn" disabled={reading||working}
           onClick={()=>void analyze(true)}>{reading?'인식 중…':'빈칸만 로컬 OCR 재시도'}</button>}
         <div className="identity"><b>{user.name}</b><small>{user.department} · {user.employeeNo}</small></div>
@@ -390,6 +418,7 @@ export function EmployeeApp({user,settings}:{user:Employee;settings:Settings}){
         {returned&&<Alert>관리자 보완 요청 · {editing?.workflow?.reason}</Alert>}
         {approved&&<Alert ok>관리자가 승인했습니다. 금액과 사용 정보를 조회할 수 있습니다.</Alert>}
         {editing&&<WorkflowLog receipt={editing}/>}
+        {guard.failed&&<Alert>이 탭에서는 임시저장을 사용할 수 없습니다. 등록할 때까지 창을 닫지 마세요.</Alert>}
         <div className="section-title"><h2>{stage==='amount'?'영수증 정보':'사용 목적과 동반자'}</h2><small>{stage==='amount'?'1 / 2':'2 / 2'}</small></div>
         <Alert>{error}</Alert>
         {conflict&&<button className="btn" disabled={working} onClick={latest}><Icon name="reset"/>최신 내역 다시 보기</button>}
@@ -400,7 +429,7 @@ export function EmployeeApp({user,settings}:{user:Employee;settings:Settings}){
           {duplicate&&<Alert>같은 승인번호·사업자번호·결제일의 등록 내역이 있습니다.</Alert>}
           <div className="actions between">
             {editing&&!approved&&<button disabled={working||reading||conflict} className="btn danger" onClick={()=>setRemove(true)}>삭제</button>}
-            <button className="btn primary" disabled={reading||working} onClick={()=>validate()?setError(validate()):go('usage')}>{approved?'사용 정보 보기':'사용 정보 입력'}<Icon name="next"/></button>
+            <button className="btn primary" disabled={reading||working||(missingPhoto&&!file)} onClick={()=>validate()?setError(validate()):go('usage')}>{approved?'사용 정보 보기':'사용 정보 입력'}<Icon name="next"/></button>
           </div>
           {remove&&<div className="delete" role="alert"><strong>첨부 사진과 내역을 삭제할까요?</strong>
             <div className="actions"><button disabled={working||reading} className="btn" onClick={()=>setRemove(false)}>취소</button>
