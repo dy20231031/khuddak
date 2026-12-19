@@ -256,10 +256,9 @@ try{
     await client.getByRole('checkbox').check()
     await click(client,'등록 완료')
     await see(client,'영수증을 등록했습니다.')
-    const elapsed=Math.round(performance.now()-started)
     const clicks=await client.evaluate(()=>window.receiptClicks)
-    assert.ok(Number.isInteger(clicks) && clicks>0,'등록 클릭 측정 누락')
-    console.log(client===phone?'모바일 폭':'PC','합성 1건 등록 자동화',elapsed,'ms',
+    assert.ok(Number.isSafeInteger(clicks)&&clicks>0)
+    console.log(client===phone?'모바일 폭':'PC','합성 1건 등록 자동화',Math.round(performance.now()-started),'ms',
       clicks,'click events (fill/selectOption 제외)')
     await client.getByRole('button',{name:new RegExp(store)}).first().waitFor()
     assert.equal(await button(client,'사원 제출함').count(),0)
