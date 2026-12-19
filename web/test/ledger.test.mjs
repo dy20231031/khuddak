@@ -7,6 +7,32 @@ const cost={...common,sourceRow:4,kind:'expense',debit:15000,lineNo:'C-01'}
 const tax={...common,sourceRow:18,kind:'vat',debit:1000,paymentDate:'2026-12-19',managementAmount2:10000,lineNo:'V-01'}
 const paid={...common,sourceRow:23,kind:'payable',debit:16000,lineNo:'B-99'}
 const scan={voucherNo:'DEMO',location:'2쪽',businessNo:'000-00-00000',approvalNo:'00000088',paidOn:'2026-12-19',merchantName:'바다상점',total:16000,vat:1000,exempt:5000,taxableSupply:10000}
+const divided=[{...cost,debit:10000},{...cost,sourceRow:5,lineNo:'C-02',debit:5000},tax,paid]
+test('#6 · 같은 거래처 비용 2행과 부가세 1행을 유일한 원본 근거로 연결한다',()=>{
+ const out=reconcile([scan],divided)
+ assert.equal(out.length,1)
+ assert.equal(out[0].status,'일치')
+ assert.equal(out[0].row.expense,15000)
+ assert.equal(out[0].fields.find(f=>f.key==='total').line,'C-01 + C-02 + V-01')
+ assert.equal(out[0].row.exempt,null)
+})
+test('#6 · 여러 조합, 일치하는 합계 없음 또는 판독 불안정은 누락이나 불일치로 단정하지 않는다',()=>{
+ for(const [source,rows] of [[scan,[...divided,{...cost,sourceRow:7,debit:5000}]],
+    [{...scan,exempt:3000,total:14000},divided],[{...scan,warning:'흐림'},divided]]) {
+   const out=reconcile([source],rows)
+   assert.ok(out.every(r=>r.status==='확인 필요' && !r.reasons.join().includes('영수증 누락')))
+ }
+})
+test('같은 전표에서 다른 사업자의 비용은 합치지 않는다',()=>{
+ const out=reconcile([scan],[...divided,{...cost,sourceRow:6,businessNoNormalized:'2222222222'}])
+ assert.equal(out.length,2)
+ assert.equal(out[0].status,'일치')
+ assert.match(out[1].reasons[0],/영수증 누락/)
+})
+test('알려진 부가세 불일치만으로 비용행을 임의로 묶지 않는다',()=>{
+ const out=reconcile([{...scan,vat:500,exempt:5500}],divided)
+ assert.ok(out.every(r=>r.status==='확인 필요'))
+})
 test('멀리 떨어진 과세행과 비용행을 묶고 합계행과 다른 전표는 제외한다',()=>{
  const ledger=[cost,paid,{...cost,voucherNo:'OTHER'},tax]
  const t=transactions(ledger)

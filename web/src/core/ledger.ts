@@ -29,6 +29,7 @@ export type Transaction = Evidence & {
   merchantName: string|null
   expense: number|null
   cost: Line|null
+  costs: Line[]
   tax: Line|null
   uncertain: boolean
 }
@@ -56,22 +57,24 @@ function vendorMatches(a:Line,b:Line) {
   return names(a.vendorName,b.vendorName)===2
 }
 
-function transaction(cost:Line|null, tax:Line|null, uncertain=false):Transaction {
+function transaction(cost:Line|null, tax:Line|null, uncertain=false, costs=cost?[cost]:[]):Transaction {
   const line = (tax || cost)!
-  const expense = won(cost?.debit), vat = won(tax?.debit)
+  const expense = costs.length && costs.every(c=>won(c.debit)!==null)
+    ? won(costs.reduce((n,c)=>n+c.debit!,0)) : null
+  const vat = won(tax?.debit)
   const sum = expense===null ? null : won(expense+(vat??0))
   return {
-    id: [line.voucherNo,cost?.sourceRow??'-',tax?.sourceRow??'-'].join('/'),
+    id: [line.voucherNo,costs.map(c=>c.sourceRow).join('+')||'-',tax?.sourceRow??'-'].join('/'),
     voucherNo:line.voucherNo!, merchantName:line.vendorName || cost?.vendorName || null,
     businessNo:line.businessNoNormalized||cost?.businessNoNormalized||null,
     approvalNo:null, exempt:null, paidOn:tax?.paymentDate??null, total:sum,
-    vat, expense, taxableSupply:won(tax?.managementAmount2), cost, tax,
-    uncertain:uncertain || !cost || !!tax && vat===null
+    vat, expense, taxableSupply:won(tax?.managementAmount2), cost, costs, tax,
+    uncertain:uncertain || !cost || expense===null || !!tax && vat===null
   }
 }
 
 // 행의 위치는 보조 근거다. 전표 전체의 합계나 비용행의 세목을 공급가액으로 사용하지 않는다.
-export function transactions(rows:Line[]):Transaction[] {
+export function transactions(rows:Line[], scans:Scan[]=[]):Transaction[] {
   const groups = new Map<string,Line[]>()
   for(const r of rows) if(r.voucherNo && (r.kind==='expense'||r.kind==='vat')) {
     const group=groups.get(r.voucherNo)??[]
@@ -93,21 +96,57 @@ export function transactions(rows:Line[]):Transaction[] {
       return {tax,choices,margin:(choices[0]?.score??0)-(choices[1]?.score??0)}
     })
     const used=new Set<Line>()
+    const unresolved=new Set<Line>()
     for(const {tax,choices} of options.sort((a,b)=>b.margin-a.margin)) {
       const free=choices.filter(c=>!used.has(c.cost))
       const first=free[0]
+      if(free.length>1 && taxes.filter(t=>vendorMatches(tax,t)).length===1) {
+        const costs=free.map(c=>c.cost).sort((a,b)=>a.sourceRow-b.sourceRow)
+        const related=scans.filter(s=>s.voucherNo===tax.voucherNo && (
+          biz(s.businessNo)&&biz(tax.businessNoNormalized)
+            ? biz(s.businessNo)===biz(tax.businessNoNormalized)
+            : names(s.merchantName,tax.vendorName)===2
+        ))
+        const source=related.length===1 ? related[0] : undefined
+        const matched=source && (!source.warning||source.corrected) && source.paidOn && source.paidOn===tax.paymentDate &&
+          won(source.vat)!==null && source.vat===tax.debit && won(source.total)!==null
+          ? uniqueCosts(costs,source.total!-source.vat!) : null
+        if(matched) {
+          for(const cost of matched) used.add(cost)
+          result.push(transaction(matched[0],tax,false,matched))
+          continue
+        }
+        for(const cost of costs) unresolved.add(cost)
+      }
       if(!first||first.score===free[1]?.score || (free.length>1&&!first.amount&&!first.adjacent)) {
         result.push(transaction(null,tax,true))
         continue
       }
       used.add(first.cost)
       // 같은 사업자의 반복 결제에서 위치만으로 결정된 짝은 사용자가 확인한다.
-      const repeated=choices.length>1 && !first.amount
+      const repeated=choices.length>1 && (!first.amount || unresolved.has(first.cost) ||
+        choices.some(c=>c!==first && c.amount && c.cost.debit===first.cost.debit))
       result.push(transaction(first.cost,tax,repeated || first!==choices[0]))
     }
-    for(const cost of expenses) if(!used.has(cost)) result.push(transaction(cost,null))
+    for(const cost of expenses) if(!used.has(cost)) result.push(transaction(cost,null,unresolved.has(cost)))
   }
   return result.sort((a,b)=>(a.cost??a.tax)!.sourceRow-(b.cost??b.tax)!.sourceRow)
+}
+// 합계만 맞는 복수 조합과 과도한 탐색은 사람이 확인한다. 잔액을 인식값으로 쓰지 않는다.
+function uniqueCosts(costs:Line[], target:number):Line[]|null {
+  if(costs.length>14 || target<0 || costs.some(c=>won(c.debit)===null)) return null
+  const hits:Line[][]=[]
+  const visit=(i:number, remaining:number, selected:Line[])=>{
+    if(remaining<0 || hits.length>1) return
+    if(i===costs.length) {
+      if(!remaining && selected.length) hits.push(selected)
+      return
+    }
+    visit(i+1,remaining,selected)
+    visit(i+1,remaining-costs[i].debit!,[...selected,costs[i]])
+  }
+  visit(0,target,[])
+  return hits.length===1 ? hits[0] : null
 }
 export function fieldsFor(scan:Scan|null,row:Transaction|null) {
   return keys.map(key=>{
@@ -116,7 +155,7 @@ export function fieldsFor(scan:Scan|null,row:Transaction|null) {
     const delta=typeof left==='number' && typeof right==='number' ? right-left : null
     const equal=left===null||right===null||left===''||right==='' ? null
       : key==='merchantName'? names(scan?.merchantName,row?.merchantName)===2 : left===right
-    const line=key==='total' ? [row?.cost?.lineNo,row?.tax?.lineNo].filter(Boolean).join(' + ')
+    const line=key==='total' ? [...(row?.costs??[]).map(c=>c.lineNo),row?.tax?.lineNo].filter(Boolean).join(' + ')
       : row?.tax?.lineNo || row?.cost?.lineNo
     return {key,left,right,delta,equal,line}
   })
@@ -138,7 +177,7 @@ function candidate(s:Scan,r:Transaction) {
 }
 
 export function reconcile(scans:Scan[], ledger:Line[], coverage=true) {
-  const tx=transactions(ledger)
+  const tx=transactions(ledger,scans)
   const vouchers=new Set(scans.map(s=>s.voucherNo).filter(Boolean))
   const considered=new Set<string>()
   const seen=new Map<string,number>()
@@ -161,7 +200,7 @@ export function reconcile(scans:Scan[], ledger:Line[], coverage=true) {
     const missing=fields.filter(f=>f.equal===null)
     const conflict=s&&row&&biz(s.businessNo)&&biz(row.businessNo)&&biz(s.businessNo)!==biz(row.businessNo)
     const duplicate=!!(s?.fingerprint && (seen.get(s.fingerprint)??0)>1 || row && (claimed.get(row.id)??0)>1)
-    if(!s) reasons.push('영수증 누락 의심 · 대응하는 원본을 찾지 못했습니다.')
+    if(!s) reasons.push(row?.uncertain ? '분할 비용 또는 미연결 전표행입니다. 거래 구성을 확인하세요.' : '영수증 누락 의심 · 대응하는 원본을 찾지 못했습니다.')
     else {
       if(s.warning&&!s.corrected) reasons.push(s.warning)
       if(duplicate) reasons.push('중복 의심 · 같은 이미지나 한 거래에 원본이 여러 개 연결됩니다.')
@@ -178,7 +217,7 @@ export function reconcile(scans:Scan[], ledger:Line[], coverage=true) {
     if(status==='불일치') reasons.push(changes.map(f=>compareLabels[f.key]).join(', ')+' 값이 다릅니다.')
     if(status==='일치') reasons.push('결제일, 거래처와 세 가지 금액이 일치합니다.')
     return {scan:s,row,status,reasons,fields,candidates,duplicate,ambiguous,
-      recommendations:status==='불일치'?changes.filter(f=>f.key!=='total'):[]}
+      recommendations:status==='불일치'?changes:[]}
   }
   const out=picks.map(({s,pick,candidates,ambiguous})=>assess(s,pick?.row??null,candidates,ambiguous))
   // 영수증 파일이 지정한 전표 안에서만 반대 방향 누락을 찾는다.
