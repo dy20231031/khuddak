@@ -4,6 +4,7 @@ import {createRoot} from 'react-dom/client'
 import {api,post,reason,clearView,type Settings,type User} from './api'
 import {Alert,Icon} from './common'
 import {EmployeeApp} from './EmployeeApp'
+import {allowEmployeeLogout,clearEmployeeDraft} from './DraftGuard'
 import {AdminApp} from './AdminApp'
 import {EnswerDock} from './EnswerDock'
 import './app.css'
@@ -86,6 +87,7 @@ function App(){
   const [expired,lock]=useState(false)
   const [warning,warn]=useState('')
   function clear(){
+    clearEmployeeDraft()
     clearView()
     setUser(null);configure(undefined);setError('');lock(false);warn('')
   }
@@ -100,6 +102,7 @@ function App(){
   },[tries])
   useEffect(()=>{
     if(!user)return
+    if(user.role==='admin')clearEmployeeDraft()
     let live=true
     const expire=()=>{
       if(!live)return
@@ -128,6 +131,7 @@ function App(){
     return ()=>{live=false}
   },[ready])
   async function logout(){
+    if(!allowEmployeeLogout())return
     try{
       await api('/session',{method:'DELETE'})
       clear()
