@@ -1,0 +1,86 @@
+import {existsSync,mkdirSync,readFileSync} from 'node:fs'
+import {join,resolve} from 'node:path'
+import {createApp} from '../server/src/app.ts'
+import {createSyntheticLookup,type LookupCatalog} from '../server/src/lookup.ts'
+import {ValidationError} from '../server/src/domain.ts'
+import {accessCodes,jsonBody,reply,sessions,type Codes} from './session.ts'
+import {visionEndpoint} from './vision.ts'
+import {provider} from './provider.ts'
+import {confirmations} from './confirmation.ts'
+import {decideReceipt} from './workflow.ts'
+
+const root=resolve(import.meta.dirname,'..')
+const types:Record<string,string>={html:'text/html; charset=utf-8',js:'text/javascript; charset=utf-8',
+  css:'text/css; charset=utf-8',svg:'image/svg+xml',woff2:'font/woff2'}
+
+export function createService(options:{dataDir:string;lookup?:LookupCatalog;codes?:Codes;env?:NodeJS.ProcessEnv;
+    send?:typeof fetch;assets?:string;workbookAccounts?:number}) {
+  const {dataDir}=options
+  const env=options.env??process.env
+  mkdirSync(dataDir,{recursive:true,mode:0o700})
+  const lookup=options.lookup??createSyntheticLookup()
+  const auth=sessions(options.codes??accessCodes(dataDir,lookup),lookup)
+  const reviews=confirmations(dataDir)
+  const ai=provider({env,send:options.send})
+  const vision=visionEndpoint(env)
+  const assets=options.assets??join(root,'web','dist')
+  const app=createApp({dataDir,lookup,scope:auth.scope,extension:async(req,res,url,store)=>{
+    const path=url.pathname
+    const host=req.headers.host??''
+    res.setHeader('Cache-Control','no-store')
+    res.setHeader('X-Content-Type-Options','nosniff')
+    res.setHeader('Referrer-Policy','no-referrer')
+    res.setHeader('Content-Security-Policy',"default-src 'self'; img-src 'self' data: blob:; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'")
+    if(!/^(localhost|127\.0\.0\.1|\[::1\])(:\d+)?$/i.test(host) && host!==env.KHUDDAK_ALLOWED_HOST)
+      throw new ValidationError(403,'HOST','등록되지 않은 호스트입니다.')
+    const landing=req.method==='GET'&&(path==='/'||path==='/index.html')&&req.headers['sec-fetch-mode']==='navigate'
+    if((!landing&&req.headers['sec-fetch-site']==='cross-site')||(req.headers.origin&&
+        !['http://'+host,'https://'+host].includes(req.headers.origin)))
+      throw new ValidationError(403,'ORIGIN','같은 출처의 화면에서 요청하세요.')
+    if(!path.startsWith('/api/')){
+      const file=path==='/'||path==='/index.html'?'index.html':path.slice(1)
+      const type=types[file.split('.').pop()!]
+      if(req.method!=='GET'||!type||!(file==='index.html'||/^assets\/[a-zA-Z0-9._-]+\.(js|css|svg|woff2)$/.test(file))||
+         !existsSync(join(assets,file)))throw new ValidationError(404,'ASSET','화면을 찾을 수 없습니다. 웹 빌드를 확인하세요.')
+      res.writeHead(200,{'Content-Type':type})
+      res.end(readFileSync(join(assets,file)))
+      return true
+    }
+    if(path==='/api/session')return auth.handle(req,res)
+    if(path==='/api/health'&&req.method==='GET')return reply(res,{status:'ok',service:'khuddak'})
+    const user=auth.scope(req)
+    if(path==='/api/settings'&&req.method==='GET')
+      return reply(res,{provider:ai.describe(),workbookAccounts:options.workbookAccounts??0,organization:lookup.source,
+        profile:env.KHUDDAK_PROFILE??'local'})
+    const decision=/^\/api\/receipts\/([^/]+)\/decision$/.exec(path)
+    if(decision){
+      if(user.role!=='admin')throw new ValidationError(403,'ADMIN','관리자 권한이 필요합니다.')
+      if(req.method!=='POST')throw new ValidationError(405,'METHOD','지원하지 않는 요청입니다.')
+      const body=await jsonBody(req)
+      // Revalidate the session after receiving a potentially delayed request body.
+      if(auth.scope(req).role!=='admin')throw new ValidationError(403,'ADMIN','관리자 권한이 필요합니다.')
+      return reply(res,{receipt:decideReceipt(store,decision[1],body)})
+    }
+    if(path==='/api/vision'&&req.method==='POST'){
+      const fmt=url.searchParams.get('format')??''
+      if(user.role==='employee'&&!['png','jpg','jpeg','webp'].includes(fmt))throw new ValidationError(403,'IMAGE','사진만 등록할 수 있습니다.')
+      await vision(req,res,fmt)
+      return true
+    }
+    if(path.startsWith('/api/reviews')||path.startsWith('/api/onsite')){
+      if(user.role!=='admin')throw new ValidationError(403,'ADMIN','관리자 권한이 필요합니다.')
+      if(path==='/api/onsite/check'&&req.method==='POST')return reply(res,await ai.check(await jsonBody(req)))
+      if(path==='/api/reviews/query'&&req.method==='POST'){
+        const {refs}=await jsonBody(req,80*1024)
+        if(!Array.isArray(refs)||refs.length>1000)throw new ValidationError(422,'REFS','한 번에 1,000건까지 조회하세요.')
+        return reply(res,{items:refs.map(reviews.read)})
+      }
+      if(path==='/api/reviews'&&req.method==='POST'){
+        const {ref,confirmed,previous}=await jsonBody(req)
+        return reply(res,reviews.update(ref,confirmed,previous))
+      }
+    }
+    return false
+  }})
+  return {...app,async close(){await app.close();reviews.close()}}
+}

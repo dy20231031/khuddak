@@ -1,0 +1,239 @@
+{
+  "version": "0.2",
+  "synthetic": true,
+  "currency": "KRW",
+  "stage": "AI 추출값과 ERP 후보의 비교",
+  "cases": [
+    {
+      "id": "A",
+      "description": "과세·면세 혼합",
+      "ai": {
+        "businessNo": "0000000000",
+        "paidOn": "2026-12-19",
+        "approvalNo": "00001001",
+        "total": 12000,
+        "taxableSupply": 10000,
+        "exempt": 1000,
+        "vat": 1000
+      },
+      "erpCandidates": [
+        {
+          "voucherId": "TEST-A-1",
+          "businessNo": "0000000000",
+          "paidOn": "2026-12-19",
+          "approvalNo": "00001001",
+          "total": 12000,
+          "taxableSupply": 10000,
+          "exempt": 1000,
+          "vat": 1000
+        }
+      ],
+      "expected": {
+        "expense": 11000,
+        "status": "일치",
+        "flags": [],
+        "erpMinusAiTotal": 0,
+        "adminConfirmed": false
+      }
+    },
+    {
+      "id": "B",
+      "description": "전표 총액 불일치",
+      "ai": {
+        "businessNo": "0000000000",
+        "paidOn": "2026-12-19",
+        "approvalNo": "00001002",
+        "total": 12000,
+        "taxableSupply": 10000,
+        "exempt": 1000,
+        "vat": 1000
+      },
+      "erpCandidates": [
+        {
+          "voucherId": "TEST-B-1",
+          "businessNo": "0000000000",
+          "paidOn": "2026-12-19",
+          "approvalNo": "00001002",
+          "total": 13000,
+          "taxableSupply": 10000,
+          "exempt": 1000,
+          "vat": 1000
+        }
+      ],
+      "expected": {
+        "expense": 11000,
+        "status": "불일치",
+        "flags": [
+          "total"
+        ],
+        "erpMinusAiTotal": 1000,
+        "adminConfirmed": false
+      }
+    },
+    {
+      "id": "C",
+      "description": "AI 부가세 미인식",
+      "ai": {
+        "businessNo": "0000000000",
+        "paidOn": "2026-12-19",
+        "approvalNo": "00001003",
+        "total": 12000,
+        "taxableSupply": 10000,
+        "exempt": 1000,
+        "vat": null
+      },
+      "erpCandidates": [
+        {
+          "voucherId": "TEST-C-1",
+          "businessNo": "0000000000",
+          "paidOn": "2026-12-19",
+          "approvalNo": "00001003",
+          "total": 12000,
+          "taxableSupply": 10000,
+          "exempt": 1000,
+          "vat": 1000
+        }
+      ],
+      "expected": {
+        "expense": null,
+        "status": "확인 필요",
+        "flags": [
+          "vat"
+        ],
+        "erpMinusAiTotal": 0,
+        "adminConfirmed": false
+      }
+    },
+    {
+      "id": "D",
+      "description": "같은 키로 전표 두 건 조회",
+      "ai": {
+        "businessNo": "0000000000",
+        "paidOn": "2026-12-19",
+        "approvalNo": "00001004",
+        "total": 12000,
+        "taxableSupply": 10000,
+        "exempt": 1000,
+        "vat": 1000
+      },
+      "erpCandidates": [
+        {
+          "voucherId": "TEST-D-1",
+          "businessNo": "0000000000",
+          "paidOn": "2026-12-19",
+          "approvalNo": "00001004",
+          "total": 12000,
+          "taxableSupply": 10000,
+          "exempt": 1000,
+          "vat": 1000
+        },
+        {
+          "voucherId": "TEST-D-2",
+          "businessNo": "0000000000",
+          "paidOn": "2026-12-19",
+          "approvalNo": "00001004",
+          "total": 12000,
+          "taxableSupply": 10000,
+          "exempt": 1000,
+          "vat": 1000
+        }
+      ],
+      "expected": {
+        "expense": 11000,
+        "status": "확인 필요",
+        "flags": [
+          "multiple_candidates"
+        ],
+        "erpMinusAiTotal": null,
+        "adminConfirmed": false
+      }
+    },
+    {
+      "id": "E",
+      "description": "영수증에 부가세 0원 명시",
+      "ai": {
+        "businessNo": "0000000000",
+        "paidOn": "2026-12-19",
+        "approvalNo": "00001005",
+        "total": 12000,
+        "taxableSupply": 0,
+        "exempt": 12000,
+        "vat": 0
+      },
+      "erpCandidates": [
+        {
+          "voucherId": "TEST-E-1",
+          "businessNo": "0000000000",
+          "paidOn": "2026-12-19",
+          "approvalNo": "00001005",
+          "total": 12000,
+          "taxableSupply": 0,
+          "exempt": 12000,
+          "vat": 0
+        }
+      ],
+      "expected": {
+        "expense": 12000,
+        "status": "일치",
+        "flags": [],
+        "erpMinusAiTotal": 0,
+        "adminConfirmed": false
+      }
+    },
+    {
+      "id": "F",
+      "description": "일치하는 전표 없음",
+      "ai": {
+        "businessNo": "0000000000",
+        "paidOn": "2026-12-19",
+        "approvalNo": "00001006",
+        "total": 12000,
+        "taxableSupply": 10000,
+        "exempt": 1000,
+        "vat": 1000
+      },
+      "erpCandidates": [],
+      "expected": {
+        "expense": 11000,
+        "status": "확인 필요",
+        "flags": [
+          "no_candidate"
+        ],
+        "erpMinusAiTotal": null,
+        "adminConfirmed": false
+      }
+    },
+    {
+      "id": "G",
+      "description": "총액은 같지만 ERP 부가세가 500원 높음",
+      "ai": {
+        "businessNo": "0000000000",
+        "paidOn": "2026-12-19",
+        "approvalNo": "00001007",
+        "total": 16000,
+        "taxableSupply": 10000,
+        "exempt": 5000,
+        "vat": 1000
+      },
+      "erpCandidates": [
+        {
+          "voucherId": "TEST-G-1",
+          "businessNo": "0000000000",
+          "paidOn": "2026-12-19",
+          "approvalNo": "00001007",
+          "total": 16000,
+          "taxableSupply": 10000,
+          "exempt": 5000,
+          "vat": 1500
+        }
+      ],
+      "expected": {
+        "expense": 15000,
+        "status": "불일치",
+        "flags": ["vat"],
+        "erpMinusAiTotal": 0,
+        "adminConfirmed": false
+      }
+    }
+  ]
+}

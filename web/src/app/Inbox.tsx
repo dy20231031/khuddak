@@ -1,0 +1,117 @@
+import {useEffect,useRef,useState} from 'react'
+import {api,post,reason,stateNames,stateName,won,type Account,type Project,type Receipt,type Workflow} from './api'
+import {Alert,Flag,Icon,Month} from './common'
+
+export function Inbox({month,setMonth}:{month:string;setMonth:(value:string)=>void}){
+  const [records,setRecords]=useState<Receipt[]>([])
+  const [lookups,list]=useState<{accounts:Account[];projects:Project[]}>({accounts:[],projects:[]})
+  const [message,inform]=useState(''),[error,alert]=useState('')
+  const [loading,load]=useState(true),[busy,lock]=useState(false)
+  const [filter,setFilter]=useState<Workflow['state']|'all'>('all')
+  const [query,search]=useState(''),[department,setDepartment]=useState('')
+  const [chosen,pick]=useState(''),[note,write]=useState('')
+  const [refresh,reload]=useState(0)
+  const [version,keep]=useState<number>()
+  const generation=useRef(0)
+  const visible=records.filter(r=>(!department||r.department===department)&&
+    (filter==='all'||r.workflow?.state===filter)&&
+    [r.employeeNo,r.employeeName,r.department,r.merchantName,r.approvalNo].join(' ').toLowerCase().includes(query.trim().toLowerCase()))
+  const row=visible.find(r=>r.id===chosen)??visible[0]
+  const state=row?.workflow?.state
+  const account=lookups.accounts.find(a=>a.account===row?.purposeAccount)
+  useEffect(()=>{
+    Promise.all([api<{items:Account[]}>('/lookups/accounts'),api<{items:Project[]}>('/lookups/projects')])
+      .then(([a,p])=>list({accounts:a.items,projects:p.items})).catch(()=>alert('계정과 프로젝트 명칭을 조회하지 못했습니다.'))
+  },[])
+  useEffect(()=>{
+    let active=true
+    const read=async()=>{
+      if(document.hidden)return
+      const key=++generation.current
+      try{
+        const result=await api<{items:Receipt[]}>('/receipts?month='+month)
+        if(active&&key===generation.current)setRecords(result.items)
+      }catch(e){if(active)alert(reason(e))}
+      finally{if(active)load(false)}
+    }
+    void read()
+    const timer=setInterval(read,12000)
+    window.addEventListener('focus',read)
+    return ()=>{active=false;clearInterval(timer);window.removeEventListener('focus',read)}
+  },[month,refresh])
+  useEffect(()=>{write('');keep(undefined)},[row?.id])
+  function sync(){
+    alert('');inform('');reload(n=>n+1)
+  }
+  async function act(action:'approve'|'return'){
+    if(!row?.workflow||busy)return
+    if(action==='return'&&!note.trim()){alert('보완할 내용을 작성해 주세요.');return}
+    lock(true);alert('');inform('');generation.current++
+    try{
+      const {receipt}=await api<{receipt:Receipt}>('/receipts/'+row.id+'/decision',post({
+        action,version:version??row.workflow.version,...(action==='return'?{reason:note.trim()}:{})
+      }))
+      generation.current++
+      setRecords(value=>value.map(r=>r.id===receipt.id?receipt:r))
+      inform(action==='return'?'사원에게 보완을 요청했습니다.':'영수증을 승인했습니다.')
+      write('');keep(undefined)
+    }catch(e){alert(reason(e));reload(x=>x+1)}
+    finally{lock(false)}
+  }
+  return <section className="block">
+    <div className="section-title">
+      <h2>사원 제출 내역</h2><div className="actions"><Month month={month} set={value=>{
+        setMonth(value);setRecords([]);setDepartment('');search('');pick('');load(true);sync()
+      }}/><button className="link" disabled={busy} onClick={sync}><Icon name="reset"/>다시 조회</button></div>
+    </div>
+    <div className="panel inbox-tools">
+      <input type="search" placeholder="사번, 이름, 거래처, 승인번호" aria-label="사원 제출 내역 검색" value={query} onChange={e=>search(e.target.value)}/>
+      <select aria-label="소속 부서" value={department} onChange={e=>setDepartment(e.target.value)}>
+        <option value="">전체 부서</option>{Array.from(new Set(records.map(r=>r.department))).map(d=><option key={d}>{d}</option>)}
+      </select>
+      <select aria-label="승인 상태" value={filter} onChange={e=>setFilter(e.target.value as typeof filter)}>
+        <option value="all">전체 상태</option>{Object.entries(stateNames).map(([key,label])=><option value={key} key={key}>{label} · {records.filter(r=>r.workflow?.state===key).length}건</option>)}
+      </select>
+    </div>
+    <Alert>{error}</Alert><Alert ok>{message}</Alert>
+    {!row?<div className="panel empty"><Icon name="empty"/>{loading?'제출 내역을 조회하고 있습니다.':'조건에 맞는 제출 내역이 없습니다.'}</div>:<div className="review-grid">
+      <section className="panel queue block"><h3>제출 내역 {visible.length}건</h3>
+        <div className="queue-items">
+          {visible.map(r=><button className="queue-item" key={r.id} disabled={busy} aria-pressed={row.id===r.id} onClick={()=>{pick(r.id);inform('');alert('')}}>
+            <span><b>{r.merchantName}</b><Flag value={stateName(r)}/></span>
+            <span>{r.employeeName}<strong>{won(r.total)}</strong></span>
+            <small>{r.paidOn} · {r.department}</small>
+          </button>)}
+        </div>
+      </section>
+      <section className="panel block">
+        <div className="section-title"><h2>{row.merchantName}</h2><Flag value={stateName(row)}/></div>
+        <div className="sources"><div><small>제출자</small><strong>{row.employeeName} · {row.employeeNo}</strong>{row.department}</div>
+          <div><small>결제일 · 승인번호</small><strong>{row.paidOn} · {row.approvalNo??'미확인'}</strong>사업자 {row.businessNo}</div></div>
+        <dl className="receipt-data">
+          {[
+            ['총액',won(row.total)],['비용처리 금액',won(row.expenseAmount)],['과세 공급가액',won(row.taxableSupply)],
+            ['면세 금액',won(row.exempt)],['부가세',won(row.vat)],['동반 인원',row.totalCompanions+'명'],
+            ['계정과목',account?.name??row.purposeAccount],['계정세목',account?.subAccounts.find(s=>s.subAccount===row.purposeSubAccount)?.name??row.purposeSubAccount],
+            ['프로젝트',lookups.projects.find(p=>p.id===row.projectId)?.name??row.projectId]
+          ].map(([title,value])=><div key={title}><dt>{title}</dt><dd>{value??'미선택'}</dd></div>)}
+        </dl>
+        {row.image&&<details key={row.id}><summary>첨부 사진 보기</summary><img className="inbox-photo" alt="사원 제출 사진" loading="lazy" src={row.image.url}/></details>}
+        {state==='returned'?<><Alert>보완 요청 · {row.workflow?.reason}</Alert><small>사원이 다시 제출하면 승인할 수 있습니다.</small></>:<>
+          <label>보완 사유<textarea value={note} maxLength={300} placeholder="사원이 수정할 내용만 적어 주세요." onChange={e=>{
+            if(!note)keep(row.workflow?.version)
+            if(!e.target.value)keep(undefined)
+            write(e.target.value)
+          }}/></label>
+          {version&&version!==row.workflow?.version&&<Alert>입력 중에 사원이 내역을 변경했습니다. 최신 금액과 사유를 다시 확인하세요.</Alert>}
+          <div className="actions between">
+            <button className="btn" disabled={busy||!note.trim()} onClick={()=>act('return')}>보완 요청 보내기</button>
+            {version&&version!==row.workflow?.version&&<button className="btn" onClick={()=>keep(row.workflow?.version)}>변경 내역 확인</button>}
+            {state==='submitted'&&<button className="btn primary" disabled={busy||!!note.trim()} onClick={()=>act('approve')}><Icon name="check"/>영수증 승인</button>}
+          </div>
+        </>}
+        {row.workflow?.updatedAt&&<small>최종 변경 · {new Date(row.workflow.updatedAt).toLocaleString('ko-KR')}</small>}
+      </section>
+    </div>}
+  </section>
+}
